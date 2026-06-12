@@ -11,42 +11,49 @@ export default async function Home() {
   return (
     <main className="min-h-screen flex flex-col relative overflow-hidden" style={{ background: '#07060a' }}>
 
-      {/* ─── Nav ──────────────────────────────────────────── */}
-      <nav
-        className="sticky top-0 z-30 border-b border-white/[0.055] backdrop-blur-2xl"
-        style={{ background: 'rgba(7,6,10,0.78)' }}
-      >
-        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
+      {/* ─── Nav ────────────────────────────────────────── */}
+      <nav className="sticky top-0 z-30 nav-glass">
+        {/* Ember top line */}
+        <div
+          className="h-px w-full"
+          style={{
+            background:
+              'linear-gradient(90deg, transparent 5%, rgba(255,107,53,0.55) 35%, rgba(240,200,125,0.4) 65%, transparent 95%)',
+          }}
+        />
+        <div className="max-w-6xl mx-auto px-6 py-3.5 flex items-center justify-between">
           <BrandMark />
           <div className="flex items-center gap-2">
             {user ? (
-              <Link href="/dashboard" className="btn btn-primary">Dashboard</Link>
+              <Link href="/dashboard" className="btn btn-primary">Dashboard →</Link>
             ) : (
               <>
                 <Link href="/login" className="btn btn-ghost text-sm">Sign in</Link>
-                <Link href="/login?ref=" className="btn btn-primary">Get started</Link>
+                <Link href="/login?ref=" className="btn btn-primary">Start free →</Link>
               </>
             )}
           </div>
         </div>
       </nav>
 
-      {/* ─── Hero ─────────────────────────────────────────── */}
-      <section className="relative flex items-center min-h-[92vh]">
+      {/* ─── Hero ────────────────────────────────────────── */}
+      <section className="relative flex items-center min-h-[94vh]">
         {/* Live constellation background */}
         <div className="absolute inset-0 overflow-hidden">
-          <StarField count={110} />
+          <StarField count={120} />
         </div>
 
-        {/* Grid overlay */}
-        <div className="absolute inset-0 grid-bg pointer-events-none" style={{ opacity: 0.55 }} />
+        {/* Subtle grid */}
+        <div className="absolute inset-0 grid-bg pointer-events-none" style={{ opacity: 0.45 }} />
 
-        {/* Radial ember glow from top */}
+        {/* Layered radial glows */}
         <div
           className="absolute inset-0 pointer-events-none"
           style={{
             background:
-              'radial-gradient(ellipse 70% 55% at 50% 0%, rgba(255,107,53,0.14), transparent 60%)',
+              'radial-gradient(ellipse 65% 52% at 50% 0%, rgba(255,107,53,0.16), transparent 58%),' +
+              'radial-gradient(ellipse 40% 45% at 15% 50%, rgba(200,118,61,0.06), transparent 55%),' +
+              'radial-gradient(ellipse 35% 40% at 88% 55%, rgba(100,55,160,0.06), transparent 50%)',
           }}
         />
 
@@ -63,7 +70,7 @@ export default async function Home() {
             <div
               key={g}
               className="absolute font-display text-5xl animate-float"
-              style={{ left, top, animationDuration: dur, animationDelay: delay, opacity: 0.032 }}
+              style={{ left, top, animationDuration: dur, animationDelay: delay, opacity: 0.03 }}
             >
               {g}
             </div>
@@ -73,6 +80,7 @@ export default async function Home() {
         {/* Content */}
         <div className="relative z-10 w-full max-w-6xl mx-auto px-6 pt-16 pb-24">
           <div className="grid lg:grid-cols-11 gap-12 items-center">
+
             {/* Left: Copy */}
             <div className="lg:col-span-6">
               {/* Live badge */}
@@ -85,7 +93,7 @@ export default async function Home() {
               <h1 className="display text-[4.5rem] md:text-[5.5rem] lg:text-[6.2rem] leading-[0.91] tracking-tight">
                 Many minds.<br />
                 <span
-                  className="text-gradient italic"
+                  className="text-gradient animate-gradient-shift"
                   style={{
                     backgroundImage:
                       'linear-gradient(140deg, #ff8c55 0%, #ff6b35 35%, #c8763d 65%, #f0c87d 100%)',
@@ -143,7 +151,7 @@ export default async function Home() {
         </div>
       </section>
 
-      {/* ─── Stats strip ──────────────────────────────────── */}
+      {/* ─── Stats strip ─────────────────────────────────── */}
       <div
         className="border-y border-white/[0.05]"
         style={{ background: 'rgba(15,14,20,0.6)', backdropFilter: 'blur(12px)' }}
@@ -163,7 +171,7 @@ export default async function Home() {
         </div>
       </div>
 
-      {/* ─── Champion roster ──────────────────────────────── */}
+      {/* ─── Champion roster ─────────────────────────────── */}
       <section id="how-it-works" className="relative py-28 border-b border-white/[0.055]">
         <div
           className="absolute inset-0 pointer-events-none"
@@ -197,7 +205,7 @@ export default async function Home() {
         </div>
       </section>
 
-      {/* ─── 12 Arenas ────────────────────────────────────── */}
+      {/* ─── 12 Arenas ───────────────────────────────────── */}
       <section className="relative py-28 border-b border-white/[0.055]">
         <div className="max-w-6xl mx-auto px-6">
           <div className="mb-14">
@@ -231,7 +239,7 @@ export default async function Home() {
         </div>
       </section>
 
-      {/* ─── Depth modes ──────────────────────────────────── */}
+      {/* ─── Depth modes ─────────────────────────────────── */}
       <section className="relative py-28 border-b border-white/[0.055]">
         <div
           className="absolute inset-0 pointer-events-none"
@@ -269,7 +277,7 @@ export default async function Home() {
         </div>
       </section>
 
-      {/* ─── Steps ────────────────────────────────────────── */}
+      {/* ─── Steps ───────────────────────────────────────── */}
       <section className="relative py-28 border-b border-white/[0.055]">
         <div className="max-w-6xl mx-auto px-6">
           <div className="text-center mb-14">
@@ -305,7 +313,7 @@ export default async function Home() {
         </div>
       </section>
 
-      {/* ─── CTA ──────────────────────────────────────────── */}
+      {/* ─── CTA ─────────────────────────────────────────── */}
       <section className="relative py-28">
         <div
           className="absolute inset-0 pointer-events-none"
@@ -330,7 +338,7 @@ export default async function Home() {
         </div>
       </section>
 
-      {/* ─── Footer ───────────────────────────────────────── */}
+      {/* ─── Footer ──────────────────────────────────────── */}
       <footer className="relative border-t border-white/[0.055] py-10">
         <div className="max-w-6xl mx-auto px-6 flex flex-col md:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
