@@ -235,7 +235,9 @@ export async function POST(req: NextRequest) {
           if (assistantBuf.length === 0) {
             try {
               const { buildFallbackAnswer, fallbackApplies } = await import('@/lib/fallbackAnswer')
-              const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+              // FIX: convert union content to string
+              const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+              const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : ''
               if (fallbackApplies(decision.workflow, lastUser)) {
                 const fb = await buildFallbackAnswer(lastUser)
                 if (fb) {
@@ -294,7 +296,8 @@ export async function POST(req: NextRequest) {
         })
 
         if (conv && assistantBuf) {
-          const lastUserIncoming = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+          const lastUserIncomingRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+          const lastUserIncoming = typeof lastUserIncomingRaw === 'string' ? lastUserIncomingRaw : ''
           if (lastUserIncoming) {
             saveTurn({
               conversationId: conv.conversationId,
@@ -354,7 +357,8 @@ export async function POST(req: NextRequest) {
   if (conv) responseJson.conversation_id = conv.conversationId
 
   if (conv && buf) {
-    const lastUserIncoming = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const lastUserIncomingRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const lastUserIncoming = typeof lastUserIncomingRaw === 'string' ? lastUserIncomingRaw : ''
     if (lastUserIncoming) {
       saveTurn({
         conversationId: conv.conversationId,
