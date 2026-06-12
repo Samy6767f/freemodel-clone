@@ -6,16 +6,11 @@ import Link from 'next/link'
 const COUNCIL_NAMES = ['Achilles', 'Oracle', 'Pythia', 'Vulcan', 'Zeus', 'Themis', 'Hermes']
 const COUNCIL_GLYPHS = ['⚔', '◉', '✶', '⚒', '☈', '⚖', '☿']
 
-type Tab = 'email' | 'magic'
-
 export default function LoginClient() {
-  const [tab, setTab] = useState<Tab>('email')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [magicEmail, setMagicEmail] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [success, setSuccess] = useState<string | null>(null)
   const [showSignup, setShowSignup] = useState(false)
   const [signupName, setSignupName] = useState('')
   const [signupEmail, setSignupEmail] = useState('')
@@ -34,26 +29,6 @@ export default function LoginClient() {
       const j = await r.json()
       if (!r.ok) throw new Error(j?.error ?? 'Login failed')
       window.location.href = '/dashboard'
-    } catch (e: any) {
-      setError(e.message)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function handleMagic(e: React.FormEvent) {
-    e.preventDefault()
-    if (!magicEmail) return
-    setLoading(true); setError(null); setSuccess(null)
-    try {
-      const r = await fetch('/api/auth/magic', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: magicEmail }),
-      })
-      const j = await r.json()
-      if (!r.ok) throw new Error(j?.error ?? 'Failed to send link')
-      setSuccess('Check your inbox — magic link sent.')
     } catch (e: any) {
       setError(e.message)
     } finally {
@@ -196,110 +171,52 @@ export default function LoginClient() {
                 </button>
               </p>
 
-              {/* Tab switcher */}
-              <div className="flex rounded-xl border border-border/60 bg-panel/50 p-1 mb-6 gap-1">
-                {(['email', 'magic'] as Tab[]).map((t) => (
-                  <button
-                    key={t}
-                    onClick={() => { setTab(t); setError(null); setSuccess(null) }}
-                    className={[
-                      'flex-1 py-2 rounded-lg text-xs font-mono uppercase tracking-widest transition-all duration-200',
-                      tab === t
-                        ? 'bg-gradient-to-b from-bronze/20 to-bronze/8 border border-bronze/35 text-gold shadow-sm'
-                        : 'text-ivory/40 hover:text-ivory/70',
-                    ].join(' ')}
-                  >
-                    {t === 'email' ? '⌨ Password' : '✦ Magic link'}
-                  </button>
-                ))}
-              </div>
-
-              {/* Email/password login */}
-              {tab === 'email' && (
-                <form onSubmit={handleLogin} className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-mono text-ivory/40 uppercase tracking-wider mb-1.5">Email</label>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      required
-                      className="input"
-                    />
+              {/* Email/password login form - removed tab switcher and magic link */}
+              <form onSubmit={handleLogin} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-mono text-ivory/40 uppercase tracking-wider mb-1.5">Email</label>
+                  <input
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    required
+                    className="input"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="text-xs font-mono text-ivory/40 uppercase tracking-wider">Password</label>
+                    <Link href="/forgot-password" className="text-[11px] text-ivory/35 hover:text-gold transition">
+                      Forgot?
+                    </Link>
                   </div>
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-xs font-mono text-ivory/40 uppercase tracking-wider">Password</label>
-                      <Link href="/forgot-password" className="text-[11px] text-ivory/35 hover:text-gold transition">
-                        Forgot?
-                      </Link>
-                    </div>
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="••••••••"
-                      required
-                      className="input"
-                    />
+                  <input
+                    type="password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    required
+                    className="input"
+                  />
+                </div>
+                {error && (
+                  <div className="rounded-lg border border-danger/30 bg-danger/8 px-3 py-2 text-sm text-danger/90">
+                    {error}
                   </div>
-                  {error && (
-                    <div className="rounded-lg border border-danger/30 bg-danger/8 px-3 py-2 text-sm text-danger/90">
-                      {error}
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="btn btn-primary w-full mt-2 h-11"
-                  >
-                    {loading ? (
-                      <span className="flex items-center gap-2">
-                        <span className="live-dot" /> Signing in…
-                      </span>
-                    ) : 'Sign in →'}
-                  </button>
-                </form>
-              )}
-
-              {/* Magic link */}
-              {tab === 'magic' && (
-                <form onSubmit={handleMagic} className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-mono text-ivory/40 uppercase tracking-wider mb-1.5">Email</label>
-                    <input
-                      type="email"
-                      value={magicEmail}
-                      onChange={(e) => setMagicEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      required
-                      className="input"
-                    />
-                  </div>
-                  {error && (
-                    <div className="rounded-lg border border-danger/30 bg-danger/8 px-3 py-2 text-sm text-danger/90">
-                      {error}
-                    </div>
-                  )}
-                  {success && (
-                    <div className="rounded-lg border border-success/30 bg-success/8 px-3 py-2 text-sm text-success/90">
-                      ✓ {success}
-                    </div>
-                  )}
-                  <button
-                    type="submit"
-                    disabled={loading || !!success}
-                    className="btn btn-primary w-full mt-2 h-11"
-                  >
-                    {loading ? (
-                      <span className="flex items-center gap-2">
-                        <span className="live-dot" /> Sending…
-                      </span>
-                    ) : success ? '✓ Link sent' : 'Send magic link →'}
-                  </button>
-                </form>
-              )}
+                )}
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="btn btn-primary w-full mt-2 h-11"
+                >
+                  {loading ? (
+                    <span className="flex items-center gap-2">
+                      <span className="live-dot" /> Signing in…
+                    </span>
+                  ) : 'Sign in →'}
+                </button>
+              </form>
             </>
           ) : (
             /* ── Sign-up form ── */
