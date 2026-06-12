@@ -103,7 +103,8 @@ Refinement rules:
 - When you do refine, preserve user intent and style — do not add features they didn't ask for.
 - Use the same language as the user.
 - Keep it under 2× the original length.
-- No quotes around it, no "Here is the refined prompt:" preamble — just the rewritten text.`
+- No quotes around it, no "Here is the refined prompt:" preamble — just the rewritten text.
+- If the prompt contains a code block (\`\`\`), pasted file/data content, or anything starting with "File:", ALWAYS return refined_prompt as an empty string — never paraphrase, summarize, describe, or drop embedded code/data, even partially.`
 
 function buildSystem(refine: boolean): string {
   return refine ? SYSTEM_BASE + SYSTEM_REFINE : SYSTEM_BASE
@@ -402,8 +403,17 @@ export async function route(
     // (b) the model produced something non-empty, and (c) it's actually
     // different from the original (allowing for trimming).
     const original = lastUserText.trim()
+    // Guard: prompts with embedded code/file content (code fences, or the
+    // "**File: <name>**\n```...```" wrapper the playground attaches for
+    // uploaded text files) must NEVER be refined. A small router model
+    // asked to "clean up" a prompt containing a huge CSV/code dump will
+    // often rewrite it into something like "please provide the file" —
+    // describing the request instead of preserving the data — which then
+    // replaces the user's message and strips the actual content the
+    // council needs. Bail out before that can happen.
+    const hasEmbeddedContent = original.includes('```')
     let refined: string | undefined
-    if (wantRefine && typeof parsed.refined_prompt === 'string') {
+    if (wantRefine && !hasEmbeddedContent && typeof parsed.refined_prompt === 'string') {
       const r2 = parsed.refined_prompt.trim()
       if (r2.length > 0 && r2 !== original && r2.length < original.length * 4) {
         refined = r2
