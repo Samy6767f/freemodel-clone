@@ -1,6 +1,6 @@
 # FreeModel-style AI gateway
 
-A self-hosted, Anthropic-compatible API gateway with:
+A self-hosted, Anthropic-compatible API gateway wi th:
 
 
 - **Email-OTP authentication** for users and admin (no passwords stored)
