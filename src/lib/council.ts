@@ -848,11 +848,12 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
             if (anyYielded) {
               // Graceful fallback instead of throwing
               if (lastGoodDraft) {
-                const text = cleanAnswer(lastGoodDraft!.text)
+                const draft = lastGoodDraft as any;
+                const text = cleanAnswer(draft.text)
                 const CHUNK = 220
                 for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
                 return {
-                  totalInputTokens: lastGoodDraft!.inputTokens, totalOutputTokens: lastGoodDraft!.outputTokens,
+                  totalInputTokens: draft.inputTokens, totalOutputTokens: draft.outputTokens,
                   perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
                 }
               }
@@ -867,12 +868,13 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
             }
             // If we have a fallback from previous attempts, use it.
             if (lastGoodDraft) {
+              const draft = lastGoodDraft as any;
               // Yield the saved draft
-              const text = cleanAnswer(lastGoodDraft!.text)
+              const text = cleanAnswer(draft.text)
               const CHUNK = 220
               for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
               return {
-                totalInputTokens: lastGoodDraft!.inputTokens, totalOutputTokens: lastGoodDraft!.outputTokens,
+                totalInputTokens: draft.inputTokens, totalOutputTokens: draft.outputTokens,
                 perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
               }
             }
@@ -920,11 +922,12 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
         }
         // If we exhausted attempts but never threw, maybe we have a fallback.
         if (lastGoodDraft) {
-          const text = cleanAnswer(lastGoodDraft!.text)
+          const draft = lastGoodDraft as any;
+          const text = cleanAnswer(draft.text)
           const CHUNK = 220
           for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
           return {
-            totalInputTokens: lastGoodDraft!.inputTokens, totalOutputTokens: lastGoodDraft!.outputTokens,
+            totalInputTokens: draft.inputTokens, totalOutputTokens: draft.outputTokens,
             perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
           }
         }
@@ -953,11 +956,12 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
       } catch (e) {
         // If draft fails, try fallback if we have one
         if (lastGoodDraft) {
-          const text = cleanAnswer(lastGoodDraft!.text)
+          const draft = lastGoodDraft as any;
+          const text = cleanAnswer(draft.text)
           const CHUNK = 220
           for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
           return {
-            totalInputTokens: lastGoodDraft!.inputTokens, totalOutputTokens: lastGoodDraft!.outputTokens,
+            totalInputTokens: draft.inputTokens, totalOutputTokens: draft.outputTokens,
             perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
           }
         }
@@ -1169,11 +1173,12 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     if (drafts.length === 0) {
       // If no successful drafts but we have a fallback from earlier attempts, use it
       if (lastGoodDraft) {
-        const text = cleanAnswer(lastGoodDraft!.text)
+        const draft = lastGoodDraft as any;
+        const text = cleanAnswer(draft.text)
         const CHUNK = 220
         for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
         return {
-          totalInputTokens: lastGoodDraft!.inputTokens, totalOutputTokens: lastGoodDraft!.outputTokens,
+          totalInputTokens: draft.inputTokens, totalOutputTokens: draft.outputTokens,
           perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
           allMembersFailed: false,
         }
