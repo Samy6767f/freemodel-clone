@@ -151,21 +151,28 @@ export async function POST(req: NextRequest) {
     // This is the root cause of "Why → same line / ? → same line / h → same line".
     const lastUserMsg = [...finalMessages].reverse().find((m) => m.role === 'user')
     const lastAssistantMsg = [...finalMessages].reverse().find((m) => m.role === 'assistant')
-    const isShortBanter = (lastUserMsg?.content ?? '').trim().length <= 12
+    // FIX: Handle content that could be either string or array
+    const userContentRaw = lastUserMsg?.content
+    const userContentStr = typeof userContentRaw === 'string' ? userContentRaw : ''
+    const isShortBanter = userContentStr.trim().length <= 12
     if (isShortBanter && lastAssistantMsg?.content) {
-      const prevLine = lastAssistantMsg.content.trim().slice(0, 200)
-      const antiRepeat: ChatMessage = {
-        role: 'system',
-        content: `ANTI-REPETITION LOCK — your previous response was: "${prevLine}"\n` +
-          `The user's new message is very short banter/pushback. You MUST NOT repeat or paraphrase the above sentence.\n` +
-          `Instead: respond with personality. Options:\n` +
-          `- Bare confirm: "Yep." / "Still me." / "Every time."\n` +
-          `- Confirm + new fact: "Yep — named after the Greek hero. Seemed fitting for an AI."\n` +
-          `- Playful: "Still me — something on your mind? 😄"\n` +
-          `- Curious: "Yeah. What's up?"\n` +
-          `Pick whichever fits. One short sentence. Do NOT say the locked phrase above.`,
+      const prevLine = typeof lastAssistantMsg.content === 'string' 
+        ? lastAssistantMsg.content.trim().slice(0, 200)
+        : ''
+      if (prevLine) {
+        const antiRepeat: ChatMessage = {
+          role: 'system',
+          content: `ANTI-REPETITION LOCK — your previous response was: "${prevLine}"\n` +
+            `The user's new message is very short banter/pushback. You MUST NOT repeat or paraphrase the above sentence.\n` +
+            `Instead: respond with personality. Options:\n` +
+            `- Bare confirm: "Yep." / "Still me." / "Every time."\n` +
+            `- Confirm + new fact: "Yep — named after the Greek hero. Seemed fitting for an AI."\n` +
+            `- Playful: "Still me — something on your mind? 😄"\n` +
+            `- Curious: "Yeah. What's up?"\n` +
+            `Pick whichever fits. One short sentence. Do NOT say the locked phrase above.`,
+        }
+        finalMessages.splice(finalMessages.length - 1, 0, antiRepeat)
       }
-      finalMessages.splice(finalMessages.length - 1, 0, antiRepeat)
     }
 
     const augmented = await searchAugmentMessages(finalMessages, decision.workflow)
