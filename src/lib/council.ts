@@ -148,6 +148,31 @@ const NIM_FALLBACKS: Record<string, CouncilMember[]> = {
     { provider: 'openrouter', model: 'nvidia/nemotron-3-super-120b-a12b:free' },
     { provider: 'hf', model: 'mistralai/Mistral-7B-Instruct-v0.3' },
   ],
+  // Additional NIM fallbacks
+  'deepseek-ai/deepseek-r1': [
+    { provider: 'openrouter', model: 'deepseek/deepseek-r1:free' },
+    { provider: 'hf', model: 'deepseek-ai/DeepSeek-R1' },
+  ],
+  'deepseek-ai/deepseek-v4-flash': [
+    { provider: 'openrouter', model: 'deepseek/deepseek-chat:free' },
+    { provider: 'hf', model: 'deepseek-ai/DeepSeek-V3' },
+  ],
+  'nvidia/nemotron-3-ultra-550b-a55b': [
+    { provider: 'openrouter', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+    { provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' },
+  ],
+  'nvidia/llama-3.1-nemotron-ultra-253b-v1': [
+    { provider: 'openrouter', model: 'nvidia/nemotron-3-ultra-550b-a55b:free' },
+    { provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' },
+  ],
+  'minimaxai/minimax-m2.7': [
+    { provider: 'openrouter', model: 'moonshotai/kimi-k2.6:free' },
+    { provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' },
+  ],
+  'qwen/qwen3.5-122b-a10b': [
+    { provider: 'openrouter', model: 'qwen/qwen3-235b-a22b:free' },
+    { provider: 'hf', model: 'Qwen/Qwen2.5-72B-Instruct' },
+  ],
 }
 
 function getNimFallback(model: string, triedKeys: Set<string>): CouncilMember | null {
@@ -163,16 +188,16 @@ function getNimFallback(model: string, triedKeys: Set<string>): CouncilMember | 
   return null
 }
 
-// ── Emergency web search & answer ─────────────────────────────────────────
-async function emergencyWebSearch(query: string): Promise<string> {
-  // Stub: replace with actual search API (e.g., Tavily, SerpAPI, or custom)
-  // For now returns a placeholder – in production, implement real search.
+// ── Web search & refinement ─────────────────────────────────────────────
+async function webSearch(query: string): Promise<string> {
+  // Stub: integrate real search API (Tavily, SerpAPI, etc.)
   try {
-    // Example: const result = await fetch(`https://api.tavily.com/search?api_key=...&q=${encodeURIComponent(query)}`);
-    // return result.json().then(j => j.answer);
-    return ''
+    // const res = await fetch(`https://api.tavily.com/search?api_key=...&q=${encodeURIComponent(query)}`);
+    // const data = await res.json();
+    // return data.answer || data.results.map(r => r.content).join('\n');
+    return '';
   } catch {
-    return ''
+    return '';
   }
 }
 
@@ -196,6 +221,21 @@ async function emergencyAnswer(lastUserText: string): Promise<string> {
     }
   }
   return "I'm sorry, I'm having trouble answering right now. Please try again later."
+}
+
+// Replacement for emergencyWebSearch (used above)
+async function emergencyWebSearch(query: string): Promise<string> {
+  return webSearch(query); // same stub
+}
+
+// Refinement with web search
+async function refineWithSearch(query: string, originalMessages: ChatMessage[]): Promise<ChatMessage[]> {
+  const context = await webSearch(query);
+  if (!context) return originalMessages;
+  return [
+    { role: 'system', content: `Web search results:\n${context}\n\nAnswer the user's question using this context.` },
+    ...originalMessages,
+  ];
 }
 
 /** The full 12 × 3 routing table.
@@ -272,12 +312,13 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
   },
 
   // ── 5. Research / Compare ─────────────────────────────────────
-  // Balanced mode expanded: multiple models for diversity
+  // Balanced mode expanded: multiple models for diversity, judge changed to Gemini
   research: {
     fast:     team(['hf:meta-llama/Llama-3.3-70B-Instruct', 'openrouter:meta-llama/llama-3.3-70b-instruct:free', 'groq:llama-3.3-70b-versatile'], 'groq:llama-3.3-70b-versatile', null),
-    balanced: team(['deepseek:deepseek-chat', 'hf:meta-llama/Llama-3.3-70B-Instruct',
-                    'openrouter:openai/gpt-oss-120b:free', 'sambanova:Meta-Llama-3.3-70B-Instruct'],
-                   'groq:llama-3.3-70b-versatile', null),
+    balanced: team(['deepseek:deepseek-chat', 'nim:deepseek-ai/deepseek-v4-pro',
+                    'hf:meta-llama/Llama-3.3-70B-Instruct', 'openrouter:openai/gpt-oss-120b:free',
+                    'sambanova:Meta-Llama-3.3-70B-Instruct'],
+                   'gemini:gemini-2.5-flash-lite', null),
     max:      team(['sambanova:Meta-Llama-3.3-70B-Instruct', 'openrouter:nvidia/nemotron-3-ultra-550b-a55b:free',
                     'openrouter:openai/gpt-oss-120b:free', 'mistral:mistral-large-latest',
                     'nim:nvidia/llama-3.3-nemotron-super-49b-v1', 'nim:deepseek-ai/deepseek-v4-pro',
@@ -447,7 +488,7 @@ async function pruneTeam(team: CouncilTeam, mode: DepthMode): Promise<CouncilTea
   for (const original of team.members) {
     let m = original
     let attempts = 0
-    while (attempts < 3) {
+    while (attempts < 5) { // increased from 3 to 5
       attempts++
       const key = `${m.provider}/${m.model}`
       if (triedKeys.has(key)) break
@@ -717,7 +758,19 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     const perMember: CouncilStats['perMember'] = []
     let totalInputTokens = 0
     let totalOutputTokens = 0
-    let lastGoodDraft: { text: string; provider: ProviderId; model: string; inputTokens: number; outputTokens: number } | null = null
+    let lastGoodDraft: {text: string ; provider : ProviderId ; model : string ; inputTokens : number ; outputTokens : number } | null = null;
+
+    // ── If research workflow, perform web search first and inject context ──
+    let activeMessages = safeMessages;
+    if (decision.workflow === 'research' && (decision.mode === 'balanced' || decision.mode === 'max')) {
+      const searchContext = await webSearch(lastUserText);
+      if (searchContext) {
+        activeMessages = [
+          { role: 'system', content: `Relevant web search results:\n${searchContext}\n\nUse these to inform your answer.` },
+          ...safeMessages,
+        ];
+      }
+    }
 
     // ── SINGLE-SHOT PATH (#1: kill the council for most prompts) ──
     // Used for fast mode AND for balanced mode in arenas where diversity
@@ -727,7 +780,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     if (!shouldFanOut(decision.workflow, decision.mode) && team.members.length >= 1) {
       const m = team.members[0]
       // FIX: Ensure worker messages have string content – use sanitized messages
-      const rawWorkerMsgs = withPersona(safeMessages, decision.workflow, 'worker')
+      const rawWorkerMsgs = withPersona(activeMessages, decision.workflow, 'worker')
       const workerMsgs = rawWorkerMsgs.map((msg: any) => ({
         ...msg,
         content: typeof msg.content === 'string' ? msg.content : '',
@@ -747,7 +800,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
         const tried = new Set<string>([`${m.provider}/${m.model}`])
         let currentMember: CouncilMember = m
         let attempts = 0
-        const MAX_ATTEMPTS = 3
+        const MAX_ATTEMPTS = 5 // increased from 3 to 5
         retry: while (attempts < MAX_ATTEMPTS) {
           attempts++
           const gen = streamChat(currentMember.provider, currentMember.model, workerMsgs, {
@@ -793,9 +846,24 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
               error: (e?.message ?? String(e)).slice(0, 140),
             })
             if (anyYielded) {
-              // Already yielded something - cannot rotate, but we have a partial draft? We'll treat as fallback.
-              // However the generator already yielded, so we can't return a new stream. Just rethrow.
-              throw e
+              // Graceful fallback instead of throwing
+              if (lastGoodDraft) {
+                const text = cleanAnswer(lastGoodDraft.text)
+                const CHUNK = 220
+                for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
+                return {
+                  totalInputTokens: lastGoodDraft.inputTokens, totalOutputTokens: lastGoodDraft.outputTokens,
+                  perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+                }
+              }
+              yield "\n\nResponse interrupted. Continuing...\n\n"
+              // fall through to emergency
+              const emergency = await emergencyAnswer(lastUserText)
+              yield emergency
+              return {
+                totalInputTokens, totalOutputTokens, perMember,
+                judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+              }
             }
             // If we have a fallback from previous attempts, use it.
             if (lastGoodDraft) {
@@ -815,13 +883,34 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
             }
             if (!alt) alt = nextAlternateFor(currentMember.provider, currentMember.model, tried)
             if (!alt) {
-              // No more alternates, but if we have a saved draft from earlier rotation? lastGoodDraft already checked.
-              // Trigger emergency web search + backup
-              const emergency = await emergencyAnswer(lastUserText)
-              yield emergency
-              return {
-                totalInputTokens: totalInputTokens, totalOutputTokens: totalOutputTokens,
-                perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+              // No more alternates, trigger web search + refinement
+              const refinedMsgs = await refineWithSearch(lastUserText, workerMsgs)
+              const refinedGen = streamChat(currentMember.provider, currentMember.model, refinedMsgs, {
+                temperature: 0.4,
+                maxTokens: workerMax,
+                timeoutMs: (currentMember.provider === 'nim' ? 10000 : timeoutForProvider(currentMember.provider, decision.mode, decision.workflow)),
+              })
+              try {
+                while (!(res = await refinedGen.next()).done) {
+                  yield res.value
+                }
+                const usage = res.value
+                perMember.push({
+                  provider: currentMember.provider, model: currentMember.model, ok: true,
+                  latencyMs: Date.now() - started, tokensOut: usage.outputTokens || tokensOut,
+                })
+                return {
+                  totalInputTokens: usage.inputTokens, totalOutputTokens: usage.outputTokens || tokensOut,
+                  perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+                }
+              } catch {
+                // refined also failed → emergency answer
+                const emergency = await emergencyAnswer(lastUserText)
+                yield emergency
+                return {
+                  totalInputTokens, totalOutputTokens, perMember,
+                  judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+                }
               }
             }
             tried.add(`${alt.provider}/${alt.model}`)
@@ -872,12 +961,21 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
             perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
           }
         }
-        // Emergency fallback
-        const emergency = await emergencyAnswer(lastUserText)
-        yield emergency
-        return {
-          totalInputTokens, totalOutputTokens, perMember,
-          judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+        // Emergency fallback with refinement
+        const refinedMsgs = await refineWithSearch(lastUserText, workerMsgs)
+        try {
+          draftCall = await callChat(m.provider, m.model, refinedMsgs, {
+            temperature: 0.6,
+            maxTokens: workerMax,
+            timeoutMs: (m.provider === 'nim' ? 10000 : timeoutForProvider(m.provider, decision.mode, decision.workflow)),
+          })
+        } catch {
+          const emergency = await emergencyAnswer(lastUserText)
+          yield emergency
+          return {
+            totalInputTokens, totalOutputTokens, perMember,
+            judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+          }
         }
       }
       perMember.push({
@@ -988,13 +1086,16 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     // ── COUNCIL PATH: only research / big_code / deep_reasoning / math /
     //    explicit max — places where diversity genuinely helps. ────────
     // FIX: Ensure worker messages have string content – use sanitized messages
-    const rawWorkerMsgs = withPersona(safeMessages, decision.workflow, 'worker')
+    const rawWorkerMsgs = withPersona(activeMessages, decision.workflow, 'worker')
     const workerMsgs = rawWorkerMsgs.map((msg: any) => ({
       ...msg,
       content: typeof msg.content === 'string' ? msg.content : '',
     }))
-    // Determine how many successful drafts we need (3 for max, 2 for balanced)
-    const neededSuccesses = decision.mode === 'max' ? 3 : 2
+    // Determine how many successful drafts we need (3 for max, 2 for balanced, but research forces 3)
+    let neededSuccesses = decision.mode === 'max' ? 3 : 2;
+    if (decision.workflow === 'research' && decision.mode === 'balanced') {
+      neededSuccesses = 3; // Force 3 successful drafts for research quality
+    }
     const tasks = team.members.map((m) => async () => {
       const timeout = (m.provider === 'nim' ? 10000 : timeoutForProvider(m.provider, decision.mode, decision.workflow))
       return callChat(m.provider, m.model, workerMsgs, {
@@ -1090,6 +1191,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     // ── Judge: pick best draft (or rerank top 3 for synthesis) ────
     let topDrafts: typeof drafts = drafts
     let judgeUsed = 'none'
+    let confidenceScore = 0; // for confidence-based synthesis
 
     if (team.judge === 'cohere_rerank' && env.cohereApiKey && drafts.length > 1) {
       try {
@@ -1111,7 +1213,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
           {
             role: 'system',
             content: buildSystem(decision.workflow, 'judge') +
-              `\n\nYou will receive a question and ${drafts.length} candidate answers. Return STRICT JSON: {"ranking":[<indices 0..N-1 best→worst>],"reason":"<one short sentence>"}. Do not echo the answers, only the JSON.`,
+              `\n\nYou will receive a question and ${drafts.length} candidate answers. Return STRICT JSON: {"ranking":[<indices 0..N-1 best→worst>],"confidence":<0.0-1.0>,"reason":"<one short sentence>"}. Do not echo the answers, only the JSON.`,
           },
           {
             role: 'user',
@@ -1133,6 +1235,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
         const ordered = ranking.map((i) => drafts[i]).filter(Boolean)
         if (ordered.length > 0) topDrafts = ordered.slice(0, Math.min(3, ordered.length))
         judgeUsed = `${j.provider}/${j.model}`
+        confidenceScore = typeof parsed.confidence === 'number' ? parsed.confidence : 0;
         totalInputTokens += verdict.inputTokens
         totalOutputTokens += verdict.outputTokens
       } catch {
@@ -1143,11 +1246,9 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     // ── Output stage ────────────────────────────────────────────
     // Balanced (no synth): stream the top draft verbatim, chunked.
     // Max (with synth): synthesize top 2-3 drafts and stream the merged answer.
-    if (!team.synthesizer) {
+    // If confidence > 0.9 and not max mode, skip synthesis even if synthesizer exists.
+    if (!team.synthesizer || (confidenceScore > 0.9 && decision.mode !== 'max')) {
       const winner = topDrafts[0]
-      // Chunk into ~220-char slices so the client sees streaming output.
-      // Run the deterministic cleaner first — the user sees the polished
-      // version even when we skipped the synth pass.
       const text = cleanAnswer(winner.result.text)
       const CHUNK = 220
       for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
