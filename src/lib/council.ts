@@ -508,7 +508,8 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
   // the Nemotron music model at position 0 (highest priority member).
   let effectiveTeam = rawTeam
   if (decision.workflow === 'creative') {
-    const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : ''
     if (MUSIC_RE.test(lastUser)) {
       const musicModel: CouncilMember = { provider: 'nim', model: 'nvidia/llama-3.3-nemotron-super-49b-v1' }
       effectiveTeam = {
@@ -628,11 +629,13 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
       const polisher = team.synthesizer!
       const { prose: draftProse, fences: draftFences } = extractCardFences(cleanAnswer(draftCall.text))
+      const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+      const lastUser = typeof lastUserMsg === 'string' ? lastUserMsg : ''
       const polishPrompt: ChatMessage[] = [
         { role: 'system', content: buildSystem(decision.workflow, 'polish') },
         {
           role: 'user',
-          content: `User's question:\n${[...messages].reverse().find((m) => m.role === 'user')?.content ?? ''}\n\nDraft to polish:\n${draftProse}\n\nReturn ONLY the polished final answer.`,
+          content: `User's question:\n${lastUser}\n\nDraft to polish:\n${draftProse}\n\nReturn ONLY the polished final answer.`,
         },
       ]
       const polishGen = streamChat(polisher.provider, polisher.model, polishPrompt, {
@@ -764,7 +767,8 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
     if (team.judge === 'cohere_rerank' && env.cohereApiKey && drafts.length > 1) {
       try {
-        const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+        const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+        const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : ''
         const ranks = await cohereRerank(lastUser, drafts.map((d) => cleanAnswer(d.result.text)), Math.min(3, drafts.length))
         topDrafts = ranks.map((r) => drafts[r.index]).filter(Boolean)
         judgeUsed = 'cohere/rerank-v3.5'
@@ -775,6 +779,8 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     if (judgeUsed === 'none' && team.judge !== 'cohere_rerank' && drafts.length > 1) {
       try {
         const j = team.judge
+        const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+        const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : ''
         const judgePrompt: ChatMessage[] = [
           {
             role: 'system',
@@ -783,7 +789,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
           },
           {
             role: 'user',
-            content: `Question:\n${[...messages].reverse().find((m) => m.role === 'user')?.content ?? ''}\n\nAnswers:\n${drafts
+            content: `Question:\n${lastUser}\n\nAnswers:\n${drafts
               .map((d, i) => `--- Answer ${i} ---\n${cleanAnswer(d.result.text)}`)
               .join('\n\n')}`,
           },
@@ -828,6 +834,8 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     // model doesn't drop them. Re-attach verbatim after streaming is done.
     const { prose: topProse, fences: synthFences } = extractCardFences(cleanAnswer(topDrafts[0].result.text))
     const s = team.synthesizer
+    const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : ''
     const synthPrompt: ChatMessage[] = [
       {
         role: 'system',
@@ -835,7 +843,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
       },
       {
         role: 'user',
-        content: `User's question:\n${[...messages].reverse().find((m) => m.role === 'user')?.content ?? ''}\n\nCandidate drafts:\n${[topProse, ...topDrafts.slice(1).map((d) => cleanAnswer(d.result.text))]
+        content: `User's question:\n${lastUser}\n\nCandidate drafts:\n${[topProse, ...topDrafts.slice(1).map((d) => cleanAnswer(d.result.text))]
           .map((t, i) => `--- Draft ${i + 1} ---\n${t}`)
           .join('\n\n')}\n\nWrite the final answer the user will see.`,
       },
@@ -878,6 +886,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     }
   })()
 
-  const lastUserText = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+  const lastUserTextRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+  const lastUserText = typeof lastUserTextRaw === 'string' ? lastUserTextRaw : ''
   return { stream: withCodeExecution(stream, lastUserText, decision.workflow), decisionEcho: { ...decision }, team }
 }
