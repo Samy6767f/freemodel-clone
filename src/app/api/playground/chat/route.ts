@@ -178,7 +178,9 @@ export async function POST(req: NextRequest) {
     const augmented = await searchAugmentMessages(finalMessages, decision.workflow)
     const messagesForCouncil = augmented.messages
     const { stream: rawStream, team } = await runCouncil(messagesForCouncil, decision)
-    const lastUserText = [...incoming].reverse().find((m) => m.role === 'user')?.content ?? ''
+    // FIX: Handle content that could be either string or array for code execution
+    const lastUserRaw = [...incoming].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const lastUserText = typeof lastUserRaw === 'string' ? lastUserRaw : ''
     // Wire code execution: if the user asked to "run"/"execute" code, Piston
     // runs the extracted block and appends a real Output: section.
     const textStream = withCodeExecution(rawStream, lastUserText, decision.workflow)
@@ -234,8 +236,9 @@ export async function POST(req: NextRequest) {
             try {
               const { buildFallbackAnswer, fallbackApplies } = await import('@/lib/fallbackAnswer')
               const lastUser = [...incoming].reverse().find((m) => m.role === 'user')?.content ?? ''
-              if (fallbackApplies(decision.workflow, lastUser)) {
-                const fb = await buildFallbackAnswer(lastUser)
+              const lastUserStr = typeof lastUser === 'string' ? lastUser : ''
+              if (fallbackApplies(decision.workflow, lastUserStr)) {
+                const fb = await buildFallbackAnswer(lastUserStr)
                 if (fb) {
                   assistantBuf += fb.text
                   controller.enqueue(encoder.encode(`data: ${JSON.stringify({
