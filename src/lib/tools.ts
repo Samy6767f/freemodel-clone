@@ -156,6 +156,22 @@ export const BUILTIN_TOOLS: ToolSpec[] = [
   {
     type: 'function',
     function: {
+      name: 'generate_image',
+      description: 'Generate an image from a text prompt using NVIDIA NIM. Use this whenever the user asks you to "generate", "draw", "create", "make", or "show" an image or picture of something. Returns a markdown image tag the user can see.',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'Detailed description of the image to generate.' },
+          width:  { type: 'integer', description: 'Image width in pixels (default 1024).', default: 1024 },
+          height: { type: 'integer', description: 'Image height in pixels (default 1024).', default: 1024 },
+        },
+        required: ['prompt'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'code_execute',
       description: 'Run a snippet of code in an isolated sandbox and return real stdout/stderr. Use this whenever the user asks you to "run", "execute", or "test" code, or asks "what does this print" / "what is the output" — do NOT fabricate output yourself. Supports python, javascript, typescript, ruby, go, rust, java, c, cpp, csharp, php, bash, and more.',
       parameters: {
@@ -709,6 +725,22 @@ export async function executeTool(name: string, argsJson: string): Promise<strin
       const q = String(args.query ?? '').slice(0, 150)
       if (!q) return JSON.stringify({ ok: false, error: 'missing query' })
       return JSON.stringify(await getWikipediaSummary(q))
+    }
+    case 'generate_image': {
+      const prompt = String(args.prompt ?? '').slice(0, 1000)
+      if (!prompt) return JSON.stringify({ ok: false, error: 'missing prompt' })
+      const width  = Math.max(256, Math.min(2048, Number(args.width  ?? 1024)))
+      const height = Math.max(256, Math.min(2048, Number(args.height ?? 1024)))
+      const { generateImage } = await import('./imageGen')
+      const result = await generateImage(prompt, { width, height })
+      if (!result.ok) return JSON.stringify(result)
+      // Return the markdown the model should embed verbatim in its reply.
+      return JSON.stringify({
+        ok: true,
+        markdown: `![${prompt.slice(0, 60)}](${result.url})`,
+        url: result.url,
+        id: result.id,
+      })
     }
     case 'code_execute': {
       const lang = String(args.language ?? '').slice(0, 30)
