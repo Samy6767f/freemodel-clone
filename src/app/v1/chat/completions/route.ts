@@ -161,7 +161,10 @@ export async function POST(req: NextRequest) {
   //   - auto-injected tools  → execute server-side (web_search etc) and
   //                            stream the final answer.
   const userTools: any[] = Array.isArray(body?.tools) ? body.tools : []
-  const lastUserContent = [...finalMessages].reverse().find((m) => m.role === 'user')?.content ?? ''
+  // FIX: Safely extract last user content as string (handles array multimodal content)
+  const lastUserMsg = [...finalMessages].reverse().find((m) => m.role === 'user')
+  const rawUserContent = lastUserMsg?.content ?? ''
+  const lastUserContent = typeof rawUserContent === 'string' ? rawUserContent : ''
   const shouldAuto =
     userTools.length === 0 &&
     (decision.workflow === 'chat' || decision.workflow === 'research') &&
@@ -354,8 +357,10 @@ export async function POST(req: NextRequest) {
             try {
               const { buildFallbackAnswer, fallbackApplies } = await import('@/lib/fallbackAnswer')
               const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
-              if (fallbackApplies(decision.workflow, lastUser)) {
-                const fb = await buildFallbackAnswer(lastUser)
+              // Ensure string for fallback
+              const lastUserStr = typeof lastUser === 'string' ? lastUser : ''
+              if (fallbackApplies(decision.workflow, lastUserStr)) {
+                const fb = await buildFallbackAnswer(lastUserStr)
                 if (fb) {
                   assistantBuf += fb.text
                   controller.enqueue(encoder.encode(`data: ${JSON.stringify({
