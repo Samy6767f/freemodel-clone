@@ -510,16 +510,43 @@ function sanitizeMessages(msgs: ChatMessage[]): { role: 'system' | 'user' | 'ass
   }))
 }
 
+/** Keywords that indicate the user wants an image generated. */
+const IMAGE_GEN_RE = /\b(?:generate|draw|create|make|render|paint|sketch|show\s+me|produce)\s+(?:an?\s+)?(?:image|picture|photo|illustration|drawing|artwork|painting|sketch|portrait|wallpaper|logo|icon|banner)\b|\b(?:image|picture|photo|illustration)\s+of\b/i
+
 export async function runCouncil(messages: ChatMessage[], decision: RouteDecision): Promise<CouncilResult> {
   const rawTeam = COUNCIL_REGISTRY[decision.workflow][decision.mode]
+
+  // ── Image-gen pre-injection ─────────────────────────────────
+  // Detect image-generation intent in the last user message BEFORE the model
+  // sees the conversation. If matched: call generateImage(), then prepend a
+  // system message with the real image URL so the model can reference it.
+  // This runs for any workflow (router may pick 'creative' or 'chat').
+  const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+  const lastUserText = typeof lastUserRaw === 'string' ? lastUserRaw : ''
+  let messagesWithImage = messages
+  if (IMAGE_GEN_RE.test(lastUserText)) {
+    try {
+      const { generateImage } = await import('./imageGen')
+      const imgResult = await generateImage(lastUserText.slice(0, 500))
+      if (imgResult.ok) {
+        // Insert a system message that gives the model the real image URL.
+        // The model only needs to echo the markdown tag; it does not fabricate it.
+        const imageSystemMsg: ChatMessage = {
+          role: 'system',
+          content: `[GENERATED IMAGE]\n![generated image](${imgResult.url})\nThe image has been generated. Include the markdown above verbatim in your reply so the user sees it.`,
+        }
+        messagesWithImage = [...messages, imageSystemMsg]
+      }
+    } catch {
+      // Image generation failed — continue without injection (model will explain gracefully).
+    }
+  }
 
   // Music override: if creative arena and music keywords detected, inject
   // the Nemotron music model at position 0 (highest priority member).
   let effectiveTeam = rawTeam
   if (decision.workflow === 'creative') {
-    const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
-    const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : ''
-    if (MUSIC_RE.test(lastUser)) {
+    if (MUSIC_RE.test(lastUserText)) {
       const musicModel: CouncilMember = { provider: 'nim', model: 'nvidia/llama-3.3-nemotron-super-49b-v1' }
       effectiveTeam = {
         ...rawTeam,
@@ -532,8 +559,43 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
   const team = await pruneTeam(effectiveTeam, decision.mode)
 
+  // ── Vision workflow: pass multimodal messages through as-is ──
+  // sanitizeMessages() drops image_url array content. For vision we must
+  // preserve the original array-form messages so the vision model sees the image.
+  // Also skip persona injection for vision — it interferes with image content.
+  if (decision.workflow === 'vision') {
+    const stream = (async function* (): AsyncGenerator<string, CouncilStats, void> {
+      const started = Date.now()
+      const perMember: CouncilStats['perMember'] = []
+      const m = team.members[0]
+      let tokensOut = 0
+      try {
+        const gen = streamChat(m.provider, m.model, messagesWithImage, {
+          temperature: 0.4,
+          maxTokens: maxTokensFor(decision.workflow, decision.mode),
+          timeoutMs: timeoutForProvider(m.provider, decision.mode, decision.workflow),
+        })
+        let res: IteratorResult<string, { inputTokens: number; outputTokens: number }>
+        while (!(res = await gen.next()).done) {
+          tokensOut += res.value.length
+          yield res.value
+        }
+        const usage = res.value
+        perMember.push({ provider: m.provider, model: m.model, ok: true, latencyMs: Date.now() - started, tokensOut: usage.outputTokens || tokensOut })
+        return {
+          totalInputTokens: usage.inputTokens, totalOutputTokens: usage.outputTokens || tokensOut,
+          perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+        }
+      } catch (e: any) {
+        perMember.push({ provider: m.provider, model: m.model, ok: false, latencyMs: Date.now() - started, tokensOut: 0, error: (e?.message ?? String(e)).slice(0, 140) })
+        throw e
+      }
+    })()
+    return { stream: withCodeExecution(stream, lastUserText, decision.workflow), decisionEcho: { ...decision }, team }
+  }
+
   // Sanitize messages once to ensure content is always a string
-  const safeMessages = sanitizeMessages(messages)
+  const safeMessages = sanitizeMessages(messagesWithImage)
 
   const stream = (async function* (): AsyncGenerator<string, CouncilStats, void> {
     const started = Date.now()
@@ -908,7 +970,6 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     }
   })()
 
-  const lastUserTextRaw = [...safeMessages].reverse().find((m) => m.role === 'user')?.content ?? ''
-  const lastUserText = typeof lastUserTextRaw === 'string' ? lastUserTextRaw : ''
+  // lastUserText is already computed at the top of runCouncil (before vision branch).
   return { stream: withCodeExecution(stream, lastUserText, decision.workflow), decisionEcho: { ...decision }, team }
 }
