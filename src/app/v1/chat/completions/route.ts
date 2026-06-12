@@ -86,21 +86,19 @@ function parseModelId(model: string): { mode?: DepthMode; workflow?: Workflow } 
   return {}
 }
 
-/** Normalize OpenAI message content. Supports the array form used for
- *  multimodal inputs (image_url parts) by flattening text + image markers. */
+/** Normalize OpenAI message content.
+ *  - String content: passed through unchanged.
+ *  - Array content (multimodal with image_url parts): preserved as-is so that
+ *    vision-capable providers downstream receive the actual image data.
+ *    Previously this was flattened to a plain string, which destroyed images. */
 function normalizeMessages(raw: any[]): ChatMessage[] {
-  return raw.map((m) => {
-    let content = ''
-    if (typeof m.content === 'string') content = m.content
-    else if (Array.isArray(m.content)) {
-      content = m.content.map((p: any) => {
-        if (p.type === 'text') return p.text ?? ''
-        if (p.type === 'image_url') return `[image_url: ${p.image_url?.url ?? ''}]`
-        return ''
-      }).join('\n')
-    }
-    return { role: m.role, content, name: m.name }
-  })
+  return raw.map((m) => ({
+    role: m.role,
+    // Preserve array content for multimodal messages (image_url parts).
+    // Only fall back to empty string when content is entirely absent.
+    content: m.content ?? '',
+    name: m.name,
+  }))
 }
 
 export async function POST(req: NextRequest) {
