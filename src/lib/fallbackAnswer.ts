@@ -39,6 +39,14 @@ function hardcodedReply(userPrompt: string): string | null {
   // "Who created / made / built you" family — must never say OpenAI or any provider.
   if (/\b(?:who\s+(?:created|made|built|developed|trained|designed)\s+(?:you|u)|who(?:'s|\s+is)\s+(?:your\s+)?(?:creator|developer|maker|builder|author)|(?:created|made|built|developed)\s+by|your\s+(?:creator|developer|maker)|which\s+(?:company|team|organization|lab)\s+(?:made|built|created|trained)\s+(?:you|u)|are\s+you\s+(?:from|by|made\s+by)\s+(?:openai|meta|google|anthropic|mistral|nvidia|deepseek))\b/.test(t))
     return "I'm Achilles, built by the team that runs this service."
+  // "What is the name of that team/company" — follow-up to creator question.
+  if (/\b(?:what(?:'s|\s+is)\s+the\s+(?:name|company|team|org(?:anization)?)\s+(?:of|behind|that)\s+(?:team|company|org(?:anization)?|service|product)?|name\s+of\s+(?:the\s+)?(?:team|company|org(?:anization)?))\b/.test(t) ||
+      (/\b(?:name\s+of\s+that|that\s+team|that\s+company)\b/.test(t)))
+    return pick([
+      "The team behind this product — we haven't gone public with a brand name yet.",
+      "Achilles is the product name; the team behind it keeps a low profile for now.",
+      "Just 'the team behind Achilles' for now — no public brand name yet.",
+    ])
   // "What can you do" family.
   if (/\b(?:what\s+can\s+you\s+do|what\s+do\s+you\s+do|how\s+do\s+you\s+work)\b/.test(t))
     return "Code, debugging, writing, research, explaining things, translating, talking through a decision — basically whatever you'd bring to a friend who happens to know a lot. What are you working on?"
@@ -57,9 +65,13 @@ function hardcodedReply(userPrompt: string): string | null {
       "Yep, sure about that one. What's making you doubt it?",
       "Positive — but push back if something feels off. I can take it.",
     ])
-  // Model question.
-  if (/\b(?:what\s+model\s+are\s+you|which\s+model|what(?:'s|\s+is)\s+your\s+model)\b/.test(t))
-    return "I'm Achilles — that's really the part that matters here. I'd rather hear what you're working on than recite a spec sheet. What's up?"
+  // Model / "what model am I using" question.
+  if (/\b(?:what\s+model\s+(?:are\s+you|am\s+i\s+using|is\s+this)|which\s+model(?:\s+am\s+i\s+using)?|what(?:'s|\s+is)\s+your\s+model|what\s+ai\s+(?:am\s+i|is\s+this)|are\s+you\s+(?:gpt|claude|gemini|llama|mistral|deepseek|chatgpt))\b/.test(t))
+    return pick([
+      "I'm Achilles — that's the AI you're talking to. Built by the team that runs this service.",
+      "Achilles — that's me. The team behind me hasn't published which model powers things under the hood.",
+      "You're talking to Achilles. The spec sheet stays private, but I'm here and ready.",
+    ])
   // Greeting — accepts common misspellings (hlo, helo, hii, heyy, yoo).
   if (/^(?:hi+|hello+|hlo|helo|hey+|yo+|sup|wassup|gm|howdy|hola|namaste|good\s*morning|good\s*afternoon|good\s*evening)\b[!.?\s]*$/.test(t))
     return pick([
