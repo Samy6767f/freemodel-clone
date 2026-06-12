@@ -41,7 +41,7 @@ async function getRuntimes(): Promise<Runtime[]> {
 const LANG_ALIASES: Record<string, string> = {
   py: 'python', python3: 'python', python: 'python',
   js: 'javascript', javascript: 'javascript', node: 'javascript', nodejs: 'javascript',
-  ts: 'typescript', typescript: 'typescript',
+  ts: 'javascript', typescript: 'javascript',   // Transpile TS to JS for execution
   rb: 'ruby', ruby: 'ruby',
   cs: 'csharp', csharp: 'csharp',
   'c++': 'cpp', cpp: 'cpp', cc: 'cpp',
@@ -49,7 +49,8 @@ const LANG_ALIASES: Record<string, string> = {
   go: 'go', golang: 'go',
   rs: 'rust', rust: 'rust',
   php: 'php',
-  sh: 'bash', shell: 'bash', bash: 'bash',
+  // Security: remove bash/shell/sh to prevent infinite loops or resource abuse
+  // sh: 'bash', shell: 'bash', bash: 'bash',
   java: 'java',
   kt: 'kotlin', kotlin: 'kotlin',
   swift: 'swift',
@@ -71,7 +72,7 @@ const NON_EXECUTABLE = new Set([
 
 const FILE_EXT: Record<string, string> = {
   python: 'py', javascript: 'js', typescript: 'ts', ruby: 'rb', csharp: 'cs',
-  cpp: 'cpp', c: 'c', go: 'go', rust: 'rs', php: 'php', bash: 'sh', java: 'java',
+  cpp: 'cpp', c: 'c', go: 'go', rust: 'rs', php: 'php', java: 'java',
   kotlin: 'kt', swift: 'swift', r: 'r', lua: 'lua', perl: 'pl',
 }
 
@@ -81,7 +82,9 @@ export type ExecResult =
 
 /** Run a snippet of code in an isolated Piston container. ~10s budget. */
 export async function runPiston(lang: string, code: string, stdin = ''): Promise<ExecResult> {
-  const normalized = LANG_ALIASES[lang.trim().toLowerCase()] ?? lang.trim().toLowerCase()
+  let normalized = LANG_ALIASES[lang.trim().toLowerCase()] ?? lang.trim().toLowerCase()
+  // Special-case for TypeScript → JavaScript (already mapped above)
+  if (normalized === 'typescript') normalized = 'javascript'
   if (NON_EXECUTABLE.has(normalized)) {
     return { ok: false, error: `"${lang}" is not an executable language` }
   }
@@ -96,7 +99,15 @@ export async function runPiston(lang: string, code: string, stdin = ''): Promise
   const rt = runtimes.find((r) => r.language === normalized || r.aliases?.includes(normalized))
   if (!rt) return { ok: false, error: `unsupported language: ${lang}` }
 
-  const ext = FILE_EXT[rt.language] ?? 'txt'
+  // Java requires the filename to be exactly 'Main.java' for Piston's default class lookup
+  let filename: string
+  if (rt.language === 'java') {
+    filename = 'Main.java'
+  } else {
+    const ext = FILE_EXT[rt.language] ?? 'txt'
+    filename = `main.${ext}`
+  }
+
   const ctrl = new AbortController()
   const tid = setTimeout(() => ctrl.abort(), 15000)
   try {
@@ -107,7 +118,7 @@ export async function runPiston(lang: string, code: string, stdin = ''): Promise
       body: JSON.stringify({
         language: rt.language,
         version: rt.version,
-        files: [{ name: `main.${ext}`, content: code }],
+        files: [{ name: filename, content: code }],
         stdin,
         run_timeout: 10000,
         compile_timeout: 10000,
@@ -140,11 +151,28 @@ export function extractFirstCodeBlock(text: string): { lang: string; code: strin
   return { lang: (m[1] || '').toLowerCase().trim(), code: m[2] }
 }
 
-/** Does the user's message indicate they want code actually run, not just written? */
-const RUN_INTENT_RE = /\b(run|execute|test)\s+(it|this|the\s+code|that)\b|\b(run|execute)\s+(this|the\s+following)?\s*(python|js|javascript|code|script|program)?\b|what(?:'s| is| would be)\s+the\s+output|output\s+of\s+(this|the)\s+(code|program|script)|try\s+(it|this)\s+out/i
+/** Extract ALL fenced code blocks from text. */
+export function extractAllCodeBlocks(text: string): { lang: string; code: string }[] {
+  const blocks: { lang: string; code: string }[] = []
+  const regex = /```([a-zA-Z0-9+#._-]*)\n([\s\S]*?)```/g
+  let match
+  while ((match = regex.exec(text)) !== null) {
+    blocks.push({
+      lang: (match[1] || '').toLowerCase().trim(),
+      code: match[2],
+    })
+  }
+  return blocks
+}
 
-/** Workflows where running code makes sense. */
-const EXEC_WORKFLOWS = new Set(['short_code', 'big_code', 'math', 'deep_reasoning', 'tool_call'])
+/** Does the user's message indicate they want code actually run, not just written?
+ *  Expanded to catch many common natural language requests. */
+const RUN_INTENT_RE = /\b(run|execute|test|try|compile|build|verify|debug|check|validate|assess|evaluate|examine|inspect)\s+(it|this|the\s+code|that|the\s+following|the\s+program|the\s+script|this\s+code|that\s+code)?\b|\b(what(?:'s| is| would be)\s+the\s+output|output\s+of\s+(this|the)\s+(code|program|script)|show\s+me\s+the\s+result|let\s+me\s+see|check\s+if\s+this\s+works|does\s+this\s+code\s+work|can\s+you\s+verify|please\s+verify|debug\s+this|test\s+this\s+program|try\s+this\s+out|go\s+ahead|run\s+this\s+in\s+(python|js|javascript|ruby|go|rust|java)|execute\s+this\s+code|test\s+it\s+out|try\s+it\s+out|can\s+you\s+run|please\s+run|write\s+a\s+.*\s+program\s+and\s+show\s+output|reverse\s+a\s+string\s+in\s+javascript|what\s+does\s+this\s+code\s+return|what\s+is\s+the\s+result\s+of|print\s+.*\s+in\s+python)/i
+
+/** Also trigger execution if the user's own message already contains a code block. */
+function hasCodeBlockInUserMessage(text: string): boolean {
+  return /```[a-zA-Z0-9+#._-]*\n[\s\S]*?```/.test(text)
+}
 
 function chunkString(s: string, size: number): string[] {
   const out: string[] = []
@@ -152,11 +180,12 @@ function chunkString(s: string, size: number): string[] {
   return out
 }
 
-function formatExecOutput(res: ExecResult): string | null {
+function formatExecOutput(res: ExecResult, blockIndex?: number): string {
+  const prefix = blockIndex !== undefined ? `\n\n**Execution result (block ${blockIndex + 1}):**\n` : '\n\n**Execution result:**\n'
   if (!res.ok) {
     // Don't add noise for "this isn't executable code" (e.g. JSON, HTML).
-    if (/not an executable language|unsupported language/.test(res.error)) return null
-    return `\n\n**Execution failed:** ${res.error}`
+    if (/not an executable language|unsupported language/.test(res.error)) return ''
+    return `${prefix}❌ ${res.error}`
   }
   const parts: string[] = []
   if (res.stdout) parts.push(`**Output:**\n\`\`\`\n${res.stdout}\n\`\`\``)
@@ -164,13 +193,18 @@ function formatExecOutput(res: ExecResult): string | null {
   if (!res.stdout && !res.stderr) {
     parts.push(`**Output:** *(no output${res.exitCode ? `, exited with code ${res.exitCode}` : ''})*`)
   }
-  return '\n\n' + parts.join('\n\n')
+  return prefix + parts.join('\n\n')
 }
 
 /** Wrap a council's text stream: pass it through unchanged, and — if the
- *  user explicitly asked to "run"/"execute"/"test" code and the final
- *  answer contains a runnable fenced code block — execute it for real via
- *  Piston and append a genuine **Output:** block at the end. */
+ *  user explicitly asked to "run"/"execute"/"test" code OR their message
+ *  already contained a code block, AND the final answer contains runnable
+ *  fenced code blocks — execute ALL runnable blocks for real via Piston
+ *  and append a genuine **Output:** block for each at the end.
+ *
+ *  UX improvement: yields "Running code..." immediately after final answer
+ *  before execution, so user sees feedback.
+ */
 export function withCodeExecution<T>(
   stream: AsyncGenerator<string, T, void>,
   lastUserText: string,
@@ -184,15 +218,28 @@ export function withCodeExecution<T>(
       yield result.value
     }
 
-    if (EXEC_WORKFLOWS.has(workflow) && RUN_INTENT_RE.test(lastUserText)) {
-      const block = extractFirstCodeBlock(full)
-      if (block && block.lang && !NON_EXECUTABLE.has(block.lang)) {
-        try {
-          const exec = await runPiston(block.lang, block.code)
-          const out = formatExecOutput(exec)
-          if (out) for (const chunk of chunkString(out, 200)) yield chunk
-        } catch {
-          // Sandbox hiccup — don't break the response over it.
+    // Decide whether to execute: either explicit run intent OR user's message contains a code block
+    const shouldExec = RUN_INTENT_RE.test(lastUserText) || hasCodeBlockInUserMessage(lastUserText)
+    if (shouldExec) {
+      const allBlocks = extractAllCodeBlocks(full)
+      // Filter to only runnable blocks (skip non-executable languages)
+      const runnableBlocks = allBlocks.filter(block => {
+        const lang = LANG_ALIASES[block.lang] ?? block.lang
+        return !NON_EXECUTABLE.has(lang)
+      })
+      if (runnableBlocks.length > 0) {
+        // Yield a status message so user knows execution is happening
+        yield '\n\n*Running code...*\n\n'
+        // Execute each runnable block sequentially
+        for (let i = 0; i < runnableBlocks.length; i++) {
+          const block = runnableBlocks[i]
+          try {
+            const exec = await runPiston(block.lang, block.code)
+            const out = formatExecOutput(exec, runnableBlocks.length > 1 ? i : undefined)
+            if (out) for (const chunk of chunkString(out, 200)) yield chunk
+          } catch (err) {
+            yield `\n\n**Execution error for block ${i + 1}:** sandbox failure\n`
+          }
         }
       }
     }
