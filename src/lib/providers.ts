@@ -17,12 +17,14 @@ export type ProviderId =
   | 'deepseek' | 'xai' | 'cloudflare'
 
 type ProviderConfig = {
-  baseUrl: string
+  baseUrl: string | (() => string)   // can be dynamic (Cloudflare)
   apiKey: () => string
   /** Some providers want the model id prefixed (e.g. nothing) or formatted. */
   formatModel?: (m: string) => string
   /** OpenAI-compat shim path differs on Gemini. */
   chatPath?: string
+  /** Additional headers for this provider (e.g. OpenRouter). */
+  extraHeaders?: Record<string, string>
 }
 
 export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
@@ -41,6 +43,10 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
   openrouter: {
     baseUrl: 'https://openrouter.ai/api/v1',
     apiKey: () => env.openrouterApiKey,
+    extraHeaders: {
+      'HTTP-Referer': 'https://achillees.app',
+      'X-Title': 'Achillees',
+    },
   },
   gemini: {
     // Google's OpenAI-compatible endpoint.
@@ -81,11 +87,11 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
   },
   cloudflare: {
     // Cloudflare Workers AI — OpenAI-compat at /ai/v1. The account ID is
-    // embedded in the URL, so we compute the baseUrl from env at call time.
-    // Free tier ≈ 10k neurons/day. Models: @cf/meta/llama-3.3-70b-instruct-fp8-fast etc.
-    baseUrl: env.cloudflareAccountId
-      ? `https://api.cloudflare.com/client/v4/accounts/${env.cloudflareAccountId}/ai/v1`
-      : 'https://api.cloudflare.com/client/v4/accounts/UNSET/ai/v1',
+    // embedded in the URL, so we compute the baseUrl dynamically.
+    baseUrl: () => {
+      if (!env.cloudflareAccountId) return 'https://api.cloudflare.com/client/v4/accounts/UNSET/ai/v1'
+      return `https://api.cloudflare.com/client/v4/accounts/${env.cloudflareAccountId}/ai/v1`
+    },
     apiKey: () => env.cloudflareApiKey,
   },
 }
@@ -120,7 +126,21 @@ export type CallResult = {
   finishReason: string | null
 }
 
-/** Single non-streaming chat call. Throws on HTTP error / timeout. */
+function isRetryableError(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e)
+  const lower = msg.toLowerCase()
+  return /429|rate limit|503|timeout|aborted|network|fetch failed|econnrefused|econnreset|socket hang up/i.test(lower)
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function resolveBaseUrl(cfg: ProviderConfig): string {
+  return typeof cfg.baseUrl === 'function' ? cfg.baseUrl() : cfg.baseUrl
+}
+
+/** Single non-streaming chat call with retry logic. Throws on HTTP error / timeout. */
 export async function callChat(
   provider: ProviderId,
   model: string,
@@ -132,76 +152,87 @@ export async function callChat(
   const key = cfg.apiKey()
   if (!key) throw new Error(`Provider ${provider} has no API key set.`)
 
-  const started = Date.now()
-  const ctrl = new AbortController()
-  const timeoutMs = opts.timeoutMs ?? 30_000
-  const tid = setTimeout(() => ctrl.abort(), timeoutMs)
+  const maxRetries = 3
+  let lastError: Error | undefined
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const started = Date.now()
+    const ctrl = new AbortController()
+    const timeoutMs = opts.timeoutMs ?? 30_000
+    const tid = setTimeout(() => ctrl.abort(), timeoutMs)
 
-  // Apply legacy alias map — `nim:deepseek-ai/deepseek-r1` becomes v4-pro etc.
-  const effectiveModel = resolveModel(provider, model)
+    // Apply legacy alias map — `nim:deepseek-ai/deepseek-r1` becomes v4-pro etc.
+    const effectiveModel = resolveModel(provider, model)
 
-  const body: Record<string, unknown> = {
-    model: cfg.formatModel ? cfg.formatModel(effectiveModel) : effectiveModel,
-    messages,
-    stream: false,
-    ...(opts.temperature != null && { temperature: opts.temperature }),
-    ...(opts.maxTokens != null && { max_tokens: opts.maxTokens }),
-    ...(opts.extra ?? {}),
-  }
-
-  try {
-    const r = await fetch(`${cfg.baseUrl}${cfg.chatPath ?? '/chat/completions'}`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${key}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal: ctrl.signal,
-    })
-    const json: any = await r.json().catch(() => ({}))
-    if (!r.ok) {
-      const msg = json?.error?.message ?? json?.message ?? `HTTP ${r.status}`
-      throw new Error(`[${provider}/${model}] ${msg}`)
+    const body: Record<string, unknown> = {
+      model: cfg.formatModel ? cfg.formatModel(effectiveModel) : effectiveModel,
+      messages,
+      stream: false,
+      ...(opts.temperature != null && { temperature: opts.temperature }),
+      ...(opts.maxTokens != null && { max_tokens: opts.maxTokens }),
+      ...(opts.extra ?? {}),
     }
-    const choice = json?.choices?.[0]
-    const result = {
-      text: choice?.message?.content ?? '',
-      inputTokens: Number(json?.usage?.prompt_tokens ?? 0) || 0,
-      outputTokens: Number(json?.usage?.completion_tokens ?? 0) || 0,
-      latencyMs: Date.now() - started,
-      provider,
-      model,
-      finishReason: choice?.finish_reason ?? null,
+
+    try {
+      const baseUrl = resolveBaseUrl(cfg)
+      const r = await fetch(`${baseUrl}${cfg.chatPath ?? '/chat/completions'}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          ...(cfg.extraHeaders ?? {}),
+        },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      })
+      const json: any = await r.json().catch(() => ({}))
+      if (!r.ok) {
+        const msg = json?.error?.message ?? json?.message ?? `HTTP ${r.status}`
+        throw new Error(`[${provider}/${model}] ${msg}`)
+      }
+      const choice = json?.choices?.[0]
+      const result = {
+        text: choice?.message?.content ?? '',
+        inputTokens: Number(json?.usage?.prompt_tokens ?? 0) || 0,
+        outputTokens: Number(json?.usage?.completion_tokens ?? 0) || 0,
+        latencyMs: Date.now() - started,
+        provider,
+        model,
+        finishReason: choice?.finish_reason ?? null,
+      }
+      logEvent({
+        kind: 'member_call',
+        provider, model,
+        ok: true,
+        latencyMs: result.latencyMs,
+        tokensIn: result.inputTokens,
+        tokensOut: result.outputTokens,
+      })
+      return result
+    } catch (e: any) {
+      const msg = e?.message ?? String(e)
+      const aborted = e?.name === 'AbortError' || msg.includes('aborted')
+      const isRetry = isRetryableError(e) && attempt < maxRetries
+      logEvent({
+        kind: 'member_call',
+        provider, model,
+        ok: false,
+        latencyMs: Date.now() - started,
+        errorClass: aborted ? 'timeout' : classifyError(msg),
+        errorMsg: msg,
+      })
+      lastError = e
+      if (!isRetry) throw e
+      await sleep(1000 * attempt) // exponential backoff: 1s, 2s, 3s
+    } finally {
+      clearTimeout(tid)
     }
-    logEvent({
-      kind: 'member_call',
-      provider, model,
-      ok: true,
-      latencyMs: result.latencyMs,
-      tokensIn: result.inputTokens,
-      tokensOut: result.outputTokens,
-    })
-    return result
-  } catch (e: any) {
-    const msg = e?.message ?? String(e)
-    const aborted = e?.name === 'AbortError' || msg.includes('aborted')
-    logEvent({
-      kind: 'member_call',
-      provider, model,
-      ok: false,
-      latencyMs: Date.now() - started,
-      errorClass: aborted ? 'timeout' : classifyError(msg),
-      errorMsg: msg,
-    })
-    throw e
-  } finally {
-    clearTimeout(tid)
   }
+  throw lastError ?? new Error(`[${provider}/${model}] all retries failed`)
 }
 
 /** Streaming chat — yields raw delta text chunks. Used by the synthesizer
- *  pass so the user sees tokens flowing as they're generated. */
+ *  pass so the user sees tokens flowing as they're generated.
+ *  Includes retry logic only for the initial fetch (no retry after partial stream). */
 export async function* streamChat(
   provider: ProviderId,
   model: string,
@@ -213,114 +244,138 @@ export async function* streamChat(
   const key = cfg.apiKey()
   if (!key) throw new Error(`Provider ${provider} has no API key.`)
 
-  const ctrl = new AbortController()
-  const tid = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 60_000)
-  const started = Date.now()
+  const maxRetries = 3
+  let lastError: Error | undefined
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const started = Date.now()
+    const ctrl = new AbortController()
+    const tid = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 60_000)
 
-  const effectiveModel = resolveModel(provider, model)
+    const effectiveModel = resolveModel(provider, model)
 
-  let r: Response
-  try {
-    r = await fetch(`${cfg.baseUrl}${cfg.chatPath ?? '/chat/completions'}`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${key}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: cfg.formatModel ? cfg.formatModel(effectiveModel) : effectiveModel,
-        messages,
-        stream: true,
-        ...(opts.temperature != null && { temperature: opts.temperature }),
-        ...(opts.maxTokens != null && { max_tokens: opts.maxTokens }),
-        ...(opts.extra ?? {}),
-      }),
-      signal: ctrl.signal,
-    })
-  } catch (e: any) {
-    clearTimeout(tid)
-    const msg = e?.message ?? String(e)
-    logEvent({
-      kind: 'synth_call', provider, model, ok: false,
-      latencyMs: Date.now() - started,
-      errorClass: classifyError(msg), errorMsg: msg,
-    })
-    throw e
-  }
-
-  if (!r.ok || !r.body) {
-    clearTimeout(tid)
-    const errBody = await r.text().catch(() => '')
-    const msg = `[${provider}/${model}] stream HTTP ${r.status}: ${errBody.slice(0, 200)}`
-    logEvent({
-      kind: 'synth_call', provider, model, ok: false,
-      latencyMs: Date.now() - started,
-      errorClass: classifyError(msg), errorMsg: msg,
-    })
-    throw new Error(msg)
-  }
-
-  const reader = r.body.getReader()
-  const decoder = new TextDecoder()
-  let buf = ''
-  let inputTokens = 0
-  let outputTokens = 0
-
-  try {
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
-      let idx: number
-      while ((idx = buf.indexOf('\n')) !== -1) {
-        const line = buf.slice(0, idx).trim()
-        buf = buf.slice(idx + 1)
-        if (!line.startsWith('data:')) continue
-        const data = line.slice(5).trim()
-        if (data === '[DONE]') {
-          logEvent({
-            kind: 'synth_call', provider, model, ok: true,
-            latencyMs: Date.now() - started,
-            tokensIn: inputTokens, tokensOut: outputTokens,
-          })
-          return { inputTokens, outputTokens }
-        }
-        try {
-          const obj = JSON.parse(data)
-          const delta = obj?.choices?.[0]?.delta?.content
-          if (typeof delta === 'string' && delta.length > 0) yield delta
-          if (obj?.usage) {
-            inputTokens = Number(obj.usage.prompt_tokens ?? inputTokens) || inputTokens
-            outputTokens = Number(obj.usage.completion_tokens ?? outputTokens) || outputTokens
-          }
-        } catch { /* tolerate pings / partial JSON */ }
-      }
+    let r: Response
+    try {
+      const baseUrl = resolveBaseUrl(cfg)
+      r = await fetch(`${baseUrl}${cfg.chatPath ?? '/chat/completions'}`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${key}`,
+          'Content-Type': 'application/json',
+          ...(cfg.extraHeaders ?? {}),
+        },
+        body: JSON.stringify({
+          model: cfg.formatModel ? cfg.formatModel(effectiveModel) : effectiveModel,
+          messages,
+          stream: true,
+          ...(opts.temperature != null && { temperature: opts.temperature }),
+          ...(opts.maxTokens != null && { max_tokens: opts.maxTokens }),
+          ...(opts.extra ?? {}),
+        }),
+        signal: ctrl.signal,
+      })
+    } catch (e: any) {
+      clearTimeout(tid)
+      const msg = e?.message ?? String(e)
+      const isRetry = isRetryableError(e) && attempt < maxRetries
+      logEvent({
+        kind: 'synth_call', provider, model, ok: false,
+        latencyMs: Date.now() - started,
+        errorClass: classifyError(msg), errorMsg: msg,
+      })
+      lastError = e
+      if (!isRetry) throw e
+      await sleep(1000 * attempt)
+      continue
     }
-    // Stream ended without [DONE] — still count it as success.
-    logEvent({
-      kind: 'synth_call', provider, model, ok: true,
-      latencyMs: Date.now() - started,
-      tokensIn: inputTokens, tokensOut: outputTokens,
-    })
-    return { inputTokens, outputTokens }
-  } catch (e: any) {
-    const msg = e?.message ?? String(e)
-    const aborted = e?.name === 'AbortError' || msg.includes('aborted')
-    logEvent({
-      kind: 'synth_call', provider, model, ok: false,
-      latencyMs: Date.now() - started,
-      errorClass: aborted ? 'timeout' : classifyError(msg),
-      errorMsg: msg,
-    })
-    // Surface a friendlier error so the council error message doesn't say
-    // "This operation was aborted" (DOM-leak). Caller's circuit-breaker /
-    // rotation only needs to see "timed out".
-    if (aborted) throw new Error(`[${provider}/${model}] timed out`)
-    throw e
-  } finally {
-    clearTimeout(tid)
-    try { reader.releaseLock() } catch { /* ignore */ }
+
+    if (!r.ok || !r.body) {
+      clearTimeout(tid)
+      const errBody = await r.text().catch(() => '')
+      const msg = `[${provider}/${model}] stream HTTP ${r.status}: ${errBody.slice(0, 200)}`
+      const isRetry = (r.status === 429 || r.status === 503) && attempt < maxRetries
+      logEvent({
+        kind: 'synth_call', provider, model, ok: false,
+        latencyMs: Date.now() - started,
+        errorClass: classifyError(msg), errorMsg: msg,
+      })
+      if (!isRetry) throw new Error(msg)
+      await sleep(1000 * attempt)
+      continue
+    }
+
+    // Successful fetch – start streaming, no more retries
+    const reader = r.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    let inputTokens = 0
+    let outputTokens = 0
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        // SSE events are separated by \n\n (double newline)
+        const events = buffer.split('\n\n')
+        // Keep the last incomplete event in buffer
+        buffer = events.pop() ?? ''
+
+        for (const event of events) {
+          const lines = event.split('\n')
+          let dataLine = ''
+          for (const line of lines) {
+            if (line.startsWith('data:')) {
+              dataLine = line.slice(5).trim()
+              break
+            }
+          }
+          if (!dataLine) continue
+          if (dataLine === '[DONE]') {
+            logEvent({
+              kind: 'synth_call', provider, model, ok: true,
+              latencyMs: Date.now() - started,
+              tokensIn: inputTokens, tokensOut: outputTokens,
+            })
+            return { inputTokens, outputTokens }
+          }
+          try {
+            const obj = JSON.parse(dataLine)
+            const delta = obj?.choices?.[0]?.delta?.content
+            if (typeof delta === 'string' && delta.length > 0) yield delta
+            // Capture usage if present (some providers include it in each chunk, some only in final)
+            if (obj?.usage) {
+              inputTokens = Number(obj.usage.prompt_tokens ?? inputTokens) || inputTokens
+              outputTokens = Number(obj.usage.completion_tokens ?? outputTokens) || outputTokens
+            }
+          } catch {
+            // Malformed JSON – ignore
+          }
+        }
+      }
+      // Stream ended without [DONE] – still count it as success.
+      logEvent({
+        kind: 'synth_call', provider, model, ok: true,
+        latencyMs: Date.now() - started,
+        tokensIn: inputTokens, tokensOut: outputTokens,
+      })
+      return { inputTokens, outputTokens }
+    } catch (e: any) {
+      const msg = e?.message ?? String(e)
+      const aborted = e?.name === 'AbortError' || msg.includes('aborted')
+      logEvent({
+        kind: 'synth_call', provider, model, ok: false,
+        latencyMs: Date.now() - started,
+        errorClass: aborted ? 'timeout' : classifyError(msg),
+        errorMsg: msg,
+      })
+      if (aborted) throw new Error(`[${provider}/${model}] timed out`)
+      throw e
+    } finally {
+      clearTimeout(tid)
+      try { reader.releaseLock() } catch { /* ignore */ }
+    }
   }
+  throw lastError ?? new Error(`[${provider}/${model}] all retries failed`)
 }
 
 /** Which providers have a configured key right now. The router/council use
