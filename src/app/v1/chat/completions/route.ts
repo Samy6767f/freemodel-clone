@@ -276,7 +276,8 @@ export async function POST(req: NextRequest) {
     }
     // Persist if conversation memory is on.
     if (conv && exchange.finalText) {
-      const lastUserIncoming = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+      const lastUserIncomingRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+      const lastUserIncoming = typeof lastUserIncomingRaw === 'string' ? lastUserIncomingRaw : ''
       if (lastUserIncoming) {
         saveTurn({
           conversationId: conv.conversationId,
@@ -429,7 +430,8 @@ export async function POST(req: NextRequest) {
 
         // Persist the turn if the caller opted into a conversation.
         if (conv && assistantBuf) {
-          const lastUserIncoming = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+          const lastUserIncomingRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+          const lastUserIncoming = typeof lastUserIncomingRaw === 'string' ? lastUserIncomingRaw : ''
           if (lastUserIncoming) {
             saveTurn({
               conversationId: conv.conversationId,
@@ -492,7 +494,8 @@ export async function POST(req: NextRequest) {
 
   // Persist this turn for memory across calls.
   if (conv && buf) {
-    const lastUserIncoming = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const lastUserIncomingRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const lastUserIncoming = typeof lastUserIncomingRaw === 'string' ? lastUserIncomingRaw : ''
     if (lastUserIncoming) {
       saveTurn({
         conversationId: conv.conversationId,
