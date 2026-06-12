@@ -15,6 +15,7 @@ export default function LoginClient() {
   const [signupName, setSignupName] = useState('')
   const [signupEmail, setSignupEmail] = useState('')
   const [signupPassword, setSignupPassword] = useState('')
+  const [referralCode, setReferralCode] = useState('')  // ← added referral code
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault()
@@ -44,7 +45,12 @@ export default function LoginClient() {
       const r = await fetch('/api/auth/signup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: signupName, email: signupEmail, password: signupPassword }),
+        body: JSON.stringify({
+          name: signupName,
+          email: signupEmail,
+          password: signupPassword,
+          referralCode: referralCode || undefined,  // ← added referral code
+        }),
       })
       const j = await r.json()
       if (!r.ok) throw new Error(j?.error ?? 'Signup failed')
@@ -219,7 +225,7 @@ export default function LoginClient() {
               </form>
             </>
           ) : (
-            /* ── Sign-up form ── */
+            /* ── Sign-up form with referral code ── */
             <>
               <h1 className="display text-3xl text-ivory mb-1">Create account</h1>
               <p className="text-sm text-ivory/40 mb-7">
@@ -262,6 +268,17 @@ export default function LoginClient() {
                     placeholder="8+ characters"
                     required
                     minLength={8}
+                    className="input"
+                  />
+                </div>
+                {/* Referral code field - restored */}
+                <div>
+                  <label className="block text-xs font-mono text-ivory/40 uppercase tracking-wider mb-1.5">Referral code · optional</label>
+                  <input
+                    type="text"
+                    value={referralCode}
+                    onChange={(e) => setReferralCode(e.target.value)}
+                    placeholder="both you and your friend get $10"
                     className="input"
                   />
                 </div>
