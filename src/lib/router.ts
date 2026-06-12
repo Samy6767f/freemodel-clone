@@ -169,6 +169,7 @@ export async function route(
 ): Promise<RouteDecision> {
   // Cheap quick checks first — saves a router call for obvious cases.
   const lastUser = [...messages].reverse().find((m) => m.role === 'user')
+  const lastUserText = typeof lastUser?.content === 'string' ? lastUser.content : ''
   const totalChars = messages.reduce((n, m) => n + m.content.length, 0)
 
   if (override?.workflow) {
@@ -203,7 +204,7 @@ export async function route(
   // We accept ChatMessage.content as string here, but upstream may have packed
   // an image-url marker in the text. Cheap check:
   const hasImage = /\bdata:image\/|\bimage_url\b|\bhttps?:\/\/\S+\.(?:png|jpe?g|webp|gif)\b/i
-    .test(lastUser?.content ?? '')
+    .test(lastUserText)
   if (hasImage) {
     const mode = override?.mode ?? 'balanced'
     return {
@@ -222,7 +223,7 @@ export async function route(
   // Save a 300-400ms LLM call when the answer is obvious. The Groq router
   // is fast but it still costs round-trip time + dollars.
 
-  const txt = (lastUser?.content ?? '').trim()
+  const txt = lastUserText.trim()
   const wordCount = txt.split(/\s+/).filter(Boolean).length
 
   // ── Follow-up / elaboration fast-path ─────────────────────────
@@ -400,7 +401,7 @@ export async function route(
     // Only surface refined_prompt if (a) refinement was requested,
     // (b) the model produced something non-empty, and (c) it's actually
     // different from the original (allowing for trimming).
-    const original = (lastUser?.content ?? '').trim()
+    const original = lastUserText.trim()
     let refined: string | undefined
     if (wantRefine && typeof parsed.refined_prompt === 'string') {
       const r2 = parsed.refined_prompt.trim()
