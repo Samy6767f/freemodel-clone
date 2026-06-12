@@ -101,6 +101,71 @@ function stripOrphanCardJsonFences(text: string): string {
 }
 
 /**
+ *  LaTeX → plain-text backstop.
+ *  Models keep emitting LaTeX despite persona rules. This deterministic pass
+ *  converts the most common LaTeX constructs to Unicode/ASCII equivalents so
+ *  users don't see raw \frac{a}{b} or $\sqrt{x}$ in answers.
+ *  Only operates on prose — code fences are left untouched.
+ */
+function normalizeMathNotation(text: string): string {
+  // Split on code fences so we never mangle code blocks.
+  const fenceRe = /(```[\s\S]*?```|`[^`]+`)/g
+  const parts = text.split(fenceRe)
+  return parts.map((part, i) => {
+    if (i % 2 === 1) return part  // inside a code fence — skip
+    let s = part
+    // \frac{a}{b} → (a)/(b)
+    s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)')
+    // \sqrt{x} → √(x), \sqrt x → √x
+    s = s.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)')
+    s = s.replace(/\\sqrt\s+(\S+)/g, '√$1')
+    // \sum_{a}^{b} → Σ(a to b), bare \sum → Σ
+    s = s.replace(/\\sum_\{([^{}]+)\}\^\{([^{}]+)\}/g, 'Σ($1 to $2)')
+    s = s.replace(/\\sum/g, 'Σ')
+    // \int_{a}^{b} → ∫(a to b), bare \int → ∫
+    s = s.replace(/\\int_\{([^{}]+)\}\^\{([^{}]+)\}/g, '∫($1 to $2)')
+    s = s.replace(/\\int/g, '∫')
+    // \prod → ∏, \infty → ∞, \pm → ±, \neq → ≠, \leq → ≤, \geq → ≥
+    s = s.replace(/\\prod/g, '∏')
+    s = s.replace(/\\infty/g, '∞')
+    s = s.replace(/\\pm/g, '±')
+    s = s.replace(/\\mp/g, '∓')
+    s = s.replace(/\\neq/g, '≠')
+    s = s.replace(/\\leq/g, '≤')
+    s = s.replace(/\\geq/g, '≥')
+    s = s.replace(/\\approx/g, '≈')
+    s = s.replace(/\\times/g, '×')
+    s = s.replace(/\\div/g, '÷')
+    s = s.replace(/\\cdot/g, '·')
+    // Greek letters
+    s = s.replace(/\\alpha/g, 'α').replace(/\\beta/g, 'β').replace(/\\gamma/g, 'γ')
+    s = s.replace(/\\delta/g, 'δ').replace(/\\epsilon/g, 'ε').replace(/\\zeta/g, 'ζ')
+    s = s.replace(/\\eta/g, 'η').replace(/\\theta/g, 'θ').replace(/\\iota/g, 'ι')
+    s = s.replace(/\\kappa/g, 'κ').replace(/\\lambda/g, 'λ').replace(/\\mu/g, 'μ')
+    s = s.replace(/\\nu/g, 'ν').replace(/\\xi/g, 'ξ').replace(/\\pi/g, 'π')
+    s = s.replace(/\\rho/g, 'ρ').replace(/\\sigma/g, 'σ').replace(/\\tau/g, 'τ')
+    s = s.replace(/\\phi/g, 'φ').replace(/\\chi/g, 'χ').replace(/\\psi/g, 'ψ')
+    s = s.replace(/\\omega/g, 'ω')
+    s = s.replace(/\\Delta/g, 'Δ').replace(/\\Sigma/g, 'Σ').replace(/\\Pi/g, 'Π')
+    s = s.replace(/\\Omega/g, 'Ω').replace(/\\Lambda/g, 'Λ').replace(/\\Theta/g, 'Θ')
+    // \text{...} → the inner text
+    s = s.replace(/\\text\{([^{}]+)\}/g, '$1')
+    // \mathbf{x}, \mathrm{x} → x
+    s = s.replace(/\\math(?:bf|rm|it|cal|bb)\{([^{}]+)\}/g, '$1')
+    // ^{n} → ^n (for simple superscripts), _{n} → _n
+    s = s.replace(/\^\{([^{}]+)\}/g, '^$1')
+    s = s.replace(/_\{([^{}]+)\}/g, '_$1')
+    // Strip inline math delimiters $...$ and \(...\) — content already cleaned above
+    s = s.replace(/\\\(([^)]+?)\\\)/g, '$1')
+    s = s.replace(/\$\$([^$]+?)\$\$/g, '$1')
+    s = s.replace(/\$([^$\n]+?)\$/g, '$1')
+    // Display math \[...\]
+    s = s.replace(/\\\[([^\]]+?)\\\]/g, '\n$1\n')
+    return s
+  }).join('')
+}
+
+/**
  *  Safety net: if cleaning would erase >70% of the input or leave under 10
  *  chars from a non-trivial input, return the original — the user should
  *  see SOMETHING rather than empty. Prevents over-stripping refusals and
@@ -120,6 +185,9 @@ export function cleanAnswer(text: string): string {
     }
     if (!changed) break
   }
+
+  // Normalize LaTeX notation to plain Unicode/ASCII (backstop for persona failures).
+  s = normalizeMathNotation(s)
 
   // Strip sign-offs.
   for (const re of SIGN_OFFS) s = s.replace(re, '')
