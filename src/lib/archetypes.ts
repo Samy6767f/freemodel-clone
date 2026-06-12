@@ -176,6 +176,32 @@ export const ARCHETYPE_CHAINS: Record<Archetype, ArchetypeMember[]> = {
   ],
 }
 
+// ──────────────────────────────────────────────────────────────────────────
+// NIM → OpenRouter → HF fallback map (emergency bypass for flaky NIM models)
+// ──────────────────────────────────────────────────────────────────────────
+const NIM_FALLBACKS: Record<string, ArchetypeMember[]> = {
+  'deepseek-ai/deepseek-v4-pro': [
+    { provider: 'openrouter', model: 'deepseek/deepseek-r1:free' },
+    { provider: 'hf', model: 'deepseek-ai/DeepSeek-V3' },
+  ],
+  'qwen/qwen3-coder-480b-a35b-instruct': [
+    { provider: 'openrouter', model: 'qwen/qwen3-coder:free' },
+    { provider: 'hf', model: 'Qwen/Qwen3-Coder-32B-Instruct' },
+  ],
+  'nvidia/llama-3.3-nemotron-super-49b-v1': [
+    { provider: 'openrouter', model: 'nvidia/nemotron-3-super-120b-a12b:free' },
+    { provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' },
+  ],
+  'meta/llama-3.3-70b-instruct': [
+    { provider: 'openrouter', model: 'meta-llama/llama-3.3-70b-instruct:free' },
+    { provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' },
+  ],
+  'mistralai/mistral-nemotron': [
+    { provider: 'openrouter', model: 'nvidia/nemotron-3-super-120b-a12b:free' },
+    { provider: 'hf', model: 'mistralai/Mistral-7B-Instruct-v0.3' },
+  ],
+}
+
 /** Reverse lookup: given a (provider, model), what archetype is it? */
 const REVERSE: Map<string, Archetype> = (() => {
   const m = new Map<string, Archetype>()
@@ -194,12 +220,28 @@ export function archetypeFor(provider: string, model: string): Archetype | null 
 }
 
 /** Given a sick member, return the next-best alternate from the same chain
- *  that is NOT in the `excluded` set (so we don't loop back to dead choices). */
+ *  that is NOT in the `excluded` set (so we don't loop back to dead choices).
+ *  If the member is from NIM and has a custom fallback map, we try those
+ *  before falling back to the archetype chain. */
 export function nextAlternateFor(
   provider: string,
   model: string,
   excluded: Set<string>,
 ): ArchetypeMember | null {
+  // NIM specific fallback chain (NIM → OpenRouter → HF)
+  if (provider === 'nim') {
+    const fallbacks = NIM_FALLBACKS[model]
+    if (fallbacks) {
+      for (const candidate of fallbacks) {
+        const k = `${candidate.provider}/${candidate.model}`
+        if (!excluded.has(k)) {
+          excluded.add(k)
+          return candidate
+        }
+      }
+    }
+  }
+
   const arch = archetypeFor(provider, model)
   if (!arch) return null
   const chain = ARCHETYPE_CHAINS[arch]
