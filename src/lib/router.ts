@@ -150,6 +150,12 @@ const FOLLOWUP_RE = /\b(?:tell\s+(?:me\s+)?(?:in\s+detail|more|more\s+about)|ela
  *  tiny-chat fast-exit (they need searchAugmentMessages to fire). */
 const LIVE_DATA_RE = /\b(?:time\s+in|what\s+time|timezone|weather|temperature|cricket|football|soccer|basketball|ipl|nba|nfl|match|score|price|bitcoin|ethereum|crypto|btc|eth|convert|exchange\s+rate|any\s+match|match\s+today|game\s+today)\b/i
 
+/** Banter / skeptical-pushback patterns — e.g. "are u sure", "why", "really?",
+ *  bare "?" after an identity or factual statement. These look like tiny-chat
+ *  but need a smarter model (balanced) that can respond with personality
+ *  rather than just re-stating the previous line verbatim. */
+const BANTER_RE = /^(?:are\s+(?:u|you)\s+sure|why|really|seriously|what|huh|prove\s+it|how|lol|ok+|okay|hmm+|interesting|tell\s+me\s+more|go\s+on|and|so\??|is\s+that\s+(?:true|right|correct)|you\s+sure|sure\?|\?+)\??[!.]*$/i
+
 /** Classifies the prompt. Returns a fallback decision if Groq is down or
  *  the JSON parse fails — so the council can still serve a degraded answer.
  *
@@ -282,20 +288,23 @@ export async function route(
     /^[a-z0-9 ?!.,'"\u0900-\u097F\u0980-\u09FF]+$/i.test(txt) &&
     !LIVE_DATA_RE.test(txt)
   ) {
-    const mode = override?.mode ?? 'fast'
+    // Banter / skeptical-pushback needs a smarter model — force balanced so
+    // the response has personality rather than just re-stating the previous line.
+    const isBanter = BANTER_RE.test(txt)
+    const mode = override?.mode ?? (isBanter ? 'balanced' : 'fast')
     logEvent({
       kind: 'router_decision', workflow: 'chat', mode, ok: true,
       latencyMs: 0,
-      errorMsg: 'shortcut: tiny chat heuristic',
+      errorMsg: isBanter ? 'shortcut: banter/pushback heuristic' : 'shortcut: tiny chat heuristic',
     })
     return {
       workflow: 'chat',
-      complexity: 'low',
+      complexity: isBanter ? 'medium' : 'low',
       mode,
       reasoning_required: false,
-      estimated_output_tokens: 80,
+      estimated_output_tokens: isBanter ? 120 : 80,
       language: 'en',
-      rationale: 'Tiny chat — fast lane.',
+      rationale: isBanter ? 'Banter/pushback — balanced for personality.' : 'Tiny chat — fast lane.',
       eta_seconds: etaSeconds('chat', mode),
     }
   }
