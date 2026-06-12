@@ -502,7 +502,7 @@ async function pruneTeam(team: CouncilTeam, mode: DepthMode): Promise<CouncilTea
 const MUSIC_RE = /\b(?:fugue|harmony|harmoni|chord|scale|cadence|counterpoint|melody|melodic|motif|voice\s+leading|bass\s+line|figured\s+bass|tonic|dominant|subdominant|modulation|transposition|tempo|rhythm|meter|time\s+signature|clef|staff|measure|bar|note|quarter\s+note|half\s+note|whole\s+note|eighth\s+note|arpeggio|soprano|alto|tenor|bass\s+voice|baroque|classical\s+music|jazz\s+chord|pentatonic|diatonic|chromatic|atonal|interval|tritone|diminished|augmented)\b/i
 
 // Helper to convert union content to plain string
-function sanitizeMessages(msgs: ChatMessage[]): { role: string; content: string; name?: string }[] {
+function sanitizeMessages(msgs: ChatMessage[]): { role: 'system' | 'user' | 'assistant' | 'tool'; content: string; name?: string }[] {
   return msgs.map((m) => ({
     role: m.role,
     content: typeof m.content === 'string' ? m.content : '',
