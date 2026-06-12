@@ -90,6 +90,20 @@ export default function PlaygroundClient({
   const [sidebarConvos, setSidebarConvos] = useState<SidebarItem[]>([])
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const abortRef = useRef<AbortController | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  type Attachment = {
+    id: string           // unique key
+    name: string         // filename
+    dataUrl: string      // base64 data URL (images) or '' (text files)
+    kind: 'image' | 'text'
+    textContent?: string // content of text files
+    preview?: string     // thumbnail (same as dataUrl for images)
+  }
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  // Images attached to the pending (in-flight) user turn — kept for display
+  const [pendingImages, setPendingImages] = useState<string[]>([])
+
   // True for exactly one React render cycle — the one where we move `output`
   // into `history`. Prevents the streaming slot from briefly rendering
   // alongside its history counterpart, which caused card components (wiki,
@@ -191,8 +205,33 @@ export default function PlaygroundClient({
     rec.start()
   }
 
+  /** Read a File as a base64 data URL. */
+  function readAsDataUrl(file: File): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result as string)
+      reader.onerror = reject
+      reader.readAsDataURL(file)
+    })
+  }
+
+  async function handleFileSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? [])
+    for (const file of files) {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+      if (file.type.startsWith('image/')) {
+        const dataUrl = await readAsDataUrl(file)
+        setAttachments((a) => [...a, { id, name: file.name, dataUrl, kind: 'image', preview: dataUrl }])
+      } else {
+        const text = await file.text()
+        setAttachments((a) => [...a, { id, name: file.name, dataUrl: '', kind: 'text', textContent: text }])
+      }
+    }
+    e.target.value = '' // allow re-selecting the same file
+  }
+
   async function send() {
-    if (!prompt.trim() || busy) return
+    if ((!prompt.trim() && attachments.length === 0) || busy) return
     setBusy(true)
     setError(null); setRouting(null); setMembers([]); setJudge(null); setSynth(null); setOutput('')
     outputBufRef.current = ''
@@ -207,8 +246,32 @@ export default function PlaygroundClient({
     const ctrl = new AbortController()
     abortRef.current = ctrl
     const start = Date.now()
-    const userTurn = prompt
+    // Build the message content. Text files are appended to the prompt.
+    // Images are sent as multimodal array content for the vision model.
+    const imageAttachments = attachments.filter((a) => a.kind === 'image')
+    const textAttachments  = attachments.filter((a) => a.kind === 'text')
+
+    let textPrompt = prompt
+    if (textAttachments.length > 0) {
+      textPrompt += '\n\n' + textAttachments.map((a) =>
+        `**File: ${a.name}**\n\`\`\`\n${(a.textContent ?? '').slice(0, 50_000)}\n\`\`\``
+      ).join('\n\n')
+    }
+    if (!textPrompt.trim() && imageAttachments.length > 0) textPrompt = 'Describe this.'
+
+    type Part = { type: 'image_url'; image_url: { url: string } } | { type: 'text'; text: string }
+    const messageContent: string | Part[] = imageAttachments.length > 0
+      ? [
+          ...imageAttachments.map((a): Part => ({ type: 'image_url', image_url: { url: a.dataUrl } })),
+          { type: 'text', text: textPrompt },
+        ]
+      : textPrompt
+
+    const userTurn = textPrompt || '(image)'
+    const snapshotImages = imageAttachments.map((a) => a.preview ?? a.dataUrl)
     setPrompt('')
+    setAttachments([])
+    setPendingImages(snapshotImages)
     setPendingUserMsg(userTurn)
 
     try {
@@ -218,7 +281,7 @@ export default function PlaygroundClient({
         body: JSON.stringify({
           // Send only the new turn; server pulls prior turns from the
           // conversation row using conversation_id.
-          messages: [{ role: 'user', content: userTurn }],
+          messages: [{ role: 'user', content: messageContent }],
           mode,
           useRefined,
           conversation_id: conversationId ?? 'new',
@@ -263,10 +326,11 @@ export default function PlaygroundClient({
       // by re-reading state through the closure (output is in scope above).
       setHistory((h) => [
         ...h,
-        { role: 'user', content: userTurn },
+        { role: 'user', content: userTurn, images: snapshotImages } as any,
         { role: 'assistant', content: outputBufRef.current || '' },
       ])
       setPendingUserMsg(null)
+      setPendingImages([])
       setOutput('')  // we moved it into history; clear the streaming slot
       refreshSidebar()
     } catch (e: any) {
@@ -489,7 +553,7 @@ export default function PlaygroundClient({
         )}
 
         {/* Prior turns in this thread */}
-        {history.map((m, i) => <ChatBubble key={i} role={m.role} content={m.content} />)}
+        {history.map((m, i) => <ChatBubble key={i} role={m.role} content={m.content} images={(m as any).images} />)}
 
         {/* Active streaming turn — the just-sent user prompt + the answer
             being streamed. Stays visible until the run finishes and the
@@ -497,7 +561,7 @@ export default function PlaygroundClient({
         {(busy || pendingUserMsg) && !committedRef.current && (
           <>
             {pendingUserMsg && (
-              <ChatBubble role="user" content={pendingUserMsg} />
+              <ChatBubble role="user" content={pendingUserMsg} images={pendingImages} />
             )}
 
             <div>
@@ -566,6 +630,23 @@ export default function PlaygroundClient({
       {/* ── Composer (sticky bottom) ───────────────────────────── */}
       <div className="border-t border-border/40 pt-4 pb-2">
         <div className="rounded-2xl border border-border bg-panel2/40 focus-within:border-bronze/60 transition">
+          {/* Attachment preview strip — shown above textarea when files are queued */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 px-3 pt-2.5 pb-1">
+              {attachments.map((a) => (
+                <div key={a.id} className="relative group flex items-center rounded-lg border border-border/50 bg-panel2/60 overflow-hidden">
+                  {a.kind === 'image'
+                    ? <img src={a.preview} alt={a.name} className="h-12 w-12 object-cover rounded-lg" />
+                    : <span className="text-[9px] font-mono text-ivory/60 px-2 py-1 max-w-[80px] truncate">{a.name}</span>
+                  }
+                  <button
+                    onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== a.id))}
+                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-bg/90 text-ivory/60 hover:text-danger text-[10px] leading-none flex items-center justify-center"
+                    aria-label="Remove">×</button>
+                </div>
+              ))}
+            </div>
+          )}
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
@@ -596,6 +677,24 @@ export default function PlaygroundClient({
               {' · '}
               <span className="text-ivory/40">↵ send, ⇧↵ newline</span>
             </span>
+            {/* Hidden file input */}
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,.txt,.md,.py,.js,.ts,.jsx,.tsx,.json,.csv,.xml,.html,.css,.java,.c,.cpp,.go,.rs,.rb,.php,.swift,.sh,.yaml,.toml"
+              className="hidden"
+              onChange={handleFileSelect}
+            />
+            {/* Plus / attach button */}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Attach file or image"
+              title="Attach image or file"
+              className="w-9 h-9 rounded-lg flex items-center justify-center transition border bg-border/30 text-ivory/50 border-border/40 hover:bg-border/50 hover:text-ivory/80 text-lg font-light">
+              +
+            </button>
             {/* Mic button */}
             <button
               type="button"
@@ -635,20 +734,36 @@ export default function PlaygroundClient({
 
 /** A single message bubble. User messages right-align in a subtle pill;
  *  assistant messages left-align full-width with Markdown styling. */
-function ChatBubble({ role, content, pending }: {
+function ChatBubble({ role, content, pending, images }: {
   role: 'user' | 'assistant'
   content: string
+  images?: string[]
   pending?: boolean
+  images?: string[]
 }) {
   if (role === 'user') {
     return (
-      <div className="flex justify-end">
-        <div className={`max-w-[80%] px-4 py-2.5 rounded-2xl rounded-tr-md text-sm whitespace-pre-wrap break-words ${
-          pending
-            ? 'bg-bronze/15 border border-bronze/40 text-ivory/85'
-            : 'bg-panel2 border border-border text-ivory/90'
-        }`}>
-          {content}
+      <div className="flex justify-end mb-1">
+        <div className="max-w-[80%] flex flex-col gap-2 items-end">
+          {images && images.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 justify-end">
+              {images.map((src, i) => (
+                <img
+                  key={i} src={src} alt="attachment"
+                  className="max-h-52 max-w-[280px] rounded-xl border border-border/50 object-contain bg-panel2/60"
+                />
+              ))}
+            </div>
+          )}
+          {content && content !== '(image)' && (
+            <div className={`px-4 py-2.5 rounded-2xl rounded-tr-md text-sm whitespace-pre-wrap break-words ${
+              pending
+                ? 'bg-bronze/15 border border-bronze/40 text-ivory/85'
+                : 'bg-panel2 border border-border text-ivory/90'
+            }`}>
+              {content}
+            </div>
+          )}
         </div>
       </div>
     )
