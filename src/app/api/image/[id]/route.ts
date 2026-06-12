@@ -20,7 +20,7 @@ export async function GET(
     return new Response('image not found or expired', { status: 404 })
   }
 
-  return new Response(cached.data, {
+  return new Response(new Uint8Array(cached.data), {
     status: 200,
     headers: {
       'Content-Type': cached.mime,
