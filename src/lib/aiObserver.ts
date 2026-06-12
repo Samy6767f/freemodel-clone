@@ -1,30 +1,26 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// aiObserver.ts  —  Autonomous AI that continuously improves this codebase.
+// aiObserver.ts — Multi-Persona Autonomous AI Observer
 //
-// WHAT IT DOES (every cycle, 24 × 7):
-//   1. Reads the full GitHub repo tree via the GitHub API (no git clone needed)
-//   2. Fetches every relevant source file
-//   3. Feeds a detailed code-review + improvement prompt to a ranked chain of
-//      the best large-context models (Nvidia NIM → OpenRouter → HuggingFace)
-//   4. The AI returns a JSON plan: list of {path, reason, newContent} patches
-//   5. Each patch is validated (TS syntax check via Piston), then committed
-//      directly to GitHub via the REST API — no local git required
-//   6. Writes a human-readable report to ObserverReport in the DB
-//   7. Sleeps, then repeats — forever — until the process dies
+// HOW IT WORKS EACH CYCLE:
+//   Phase 1 — Three specialist personas each analyse the codebase independently
+//              and write a report (stored in DB, keyed by ACH_KEY + persona)
+//   Phase 2 — The Boss (most powerful available model) reads ALL reports,
+//              votes on which patches are genuinely safe + valuable
+//   Phase 3 — A dedicated Coder AI writes the exact patch code
+//   Phase 4 — Syntax check via Piston, then commit to GitHub
 //
-// SAFETY RULES (hardcoded, can't be overridden by the AI itself):
-//   • Never touches this file (aiObserver.ts) or prisma/schema*.prisma
-//   • Never deletes a file — only creates or replaces
-//   • Every patch must pass a Piston tsc-syntax-check before commit
-//   • Max 3 file patches per cycle (prevents runaway rewrites)
-//   • All changes go to the branch configured in OBSERVER_BRANCH (default: main)
+// PERSONAS (run in sequence):
+//   🔐 SecurityAnalyst  — finds auth holes, injection, data leaks, exposed keys
+//   ✍️  ContentWriter    — improves answer quality, phrasing, persona voice
+//   🎓  StudentTester    — tests from a user POV, finds broken UX + bad answers
 //
-// ENV VARS needed (add in Railway):
-//   GITHUB_TOKEN        — fine-grained PAT: contents:write, metadata:read
-//   GITHUB_REPO         — "owner/repo"  e.g. "sam/freemodel-clone"
-//   OBSERVER_BRANCH     — target branch (default "main")
-//   PISTON_URL          — (optional) override Piston base, default emkc.org
-//   OBSERVER_CYCLE_MS   — ms between cycles (default 21 600 000 = 6 h)
+// STRICT WHITELIST — AI can only ever touch:
+//   src/lib/answerPolish.ts, src/lib/fallbackAnswer.ts, src/lib/personas.ts,
+//   src/lib/codenames.ts, src/lib/telemetry.ts, src/lib/model-aliases.ts, README.md
+//
+// ENV VARS:
+//   GITHUB_TOKEN, GITHUB_REPO, OBSERVER_BRANCH, OBSERVER_CYCLE_MS
+//   ACH_KEY — your personal identifier; reports are scoped per key
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { prisma } from './db'
@@ -35,434 +31,643 @@ import type { ProviderId } from './providers'
 
 const PISTON_BASE =
   (process.env.PISTON_URL ?? 'https://emkc.org/api/v2/piston').replace(/\/$/, '')
+const GITHUB_API  = 'https://api.github.com'
+const CYCLE_MS    = parseInt(process.env.OBSERVER_CYCLE_MS ?? '36000000', 10)
 
-const GITHUB_API = 'https://api.github.com'
-
-const CYCLE_MS = parseInt(process.env.OBSERVER_CYCLE_MS ?? '21600000', 10) // 6 h
-
-/** Files the AI is NEVER allowed to touch. */
-const PROTECTED_PATHS = new Set([
-  'src/lib/aiObserver.ts',
-  'src/lib/observer.ts',         // legacy observer — kept for DB/admin page
-  'prisma/schema.prisma',
-  'prisma/schema.production.prisma',
-  'src/lib/db.ts',
-  'src/lib/env.ts',
+// ── STRICT WHITELIST ──────────────────────────────────────────────────────────
+const STRICT_WHITELIST = new Set([
+  'src/lib/answerPolish.ts',
+  'src/lib/fallbackAnswer.ts',
+  'src/lib/personas.ts',
+  'src/lib/codenames.ts',
+  'src/lib/telemetry.ts',
+  'src/lib/model-aliases.ts',
+  'README.md',
 ])
 
-/** Extensions the AI is allowed to create/replace. */
-const ALLOWED_EXTENSIONS = /\.(ts|tsx|js|jsx|mjs|css|json|md)$/
+const MAX_PATCHES_PER_CYCLE = 1   // safety: 1 patch per cycle
 
-/** Max files patched in one cycle. */
-const MAX_PATCHES_PER_CYCLE = 3
+// ── Model chains ──────────────────────────────────────────────────────────────
+type M = { provider: ProviderId; model: string }
 
-// ── Model chain (best large-context models; fallback in order) ────────────────
-// Prefer long-context reasoning models. Each entry: [provider, model, contextK]
-type ModelEntry = { provider: ProviderId; model: string; contextK: number }
+// Best reasoning models for the Boss (votes on what to apply)
+const BOSS_CHAIN: M[] = [
+  { provider: 'nim',        model: 'nvidia/nemotron-3-ultra-550b-a55b'         },
+  { provider: 'nim',        model: 'nvidia/llama-3.1-nemotron-ultra-253b-v1'   },
+  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1.5'  },
+  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1'    },
+  { provider: 'openrouter', model: 'nvidia/nemotron-3-ultra-550b-a55b'         },
+  { provider: 'openrouter', model: 'deepseek/deepseek-r1-0528'                 },
+  { provider: 'openrouter', model: 'deepseek/deepseek-r1'                      },
+  { provider: 'openrouter', model: 'google/gemini-2.5-pro'                     },
+  { provider: 'openrouter', model: 'qwen/qwen3.5-397b-a17b'                    },
+  { provider: 'openrouter', model: 'anthropic/claude-opus-4.6'                 },
+  { provider: 'openrouter', model: 'x-ai/grok-4.20'                           },
+  { provider: 'hf',         model: 'Qwen/Qwen2.5-72B-Instruct'                },
+]
 
-const BRAIN_CHAIN: ModelEntry[] = [
-  // Nvidia NIM — Llama 3.3 Nemotron 70B is a top-tier reasoning model
-  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1',  contextK: 128 },
-  { provider: 'nim',        model: 'meta/llama-3.3-70b-instruct',             contextK: 128 },
-  // OpenRouter — large-context fallbacks
-  { provider: 'openrouter', model: 'deepseek/deepseek-r1',                    contextK: 164 },
-  { provider: 'openrouter', model: 'google/gemini-2.0-flash-thinking-exp',    contextK: 200 },
-  { provider: 'openrouter', model: 'qwen/qwen3-235b-a22b',                    contextK: 130 },
-  { provider: 'openrouter', model: 'microsoft/phi-4-reasoning-plus',          contextK: 32  },
-  // HuggingFace meta-gateway — last resort
-  { provider: 'hf',         model: 'meta-llama/Llama-3.3-70B-Instruct',      contextK: 128 },
-  { provider: 'hf',         model: 'Qwen/Qwen2.5-72B-Instruct',              contextK: 128 },
+// Fast + capable models for the 3 personas (analysis only, no code writing)
+const ANALYST_CHAIN: M[] = [
+  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1.5'  },
+  { provider: 'nim',        model: 'meta/llama-3.3-70b-instruct'               },
+  { provider: 'nim',        model: 'nvidia/nemotron-3-super-120b-a12b'         },
+  { provider: 'openrouter', model: 'deepseek/deepseek-r1-0528'                 },
+  { provider: 'openrouter', model: 'qwen/qwen3-235b-a22b'                      },
+  { provider: 'openrouter', model: 'nvidia/nemotron-3-super-120b-a12b'         },
+  { provider: 'openrouter', model: 'google/gemini-2.5-flash'                   },
+  { provider: 'hf',         model: 'Qwen/Qwen2.5-72B-Instruct'                },
+  { provider: 'hf',         model: 'meta-llama/Llama-3.3-70B-Instruct'        },
+  { provider: 'hf',         model: 'mistralai/Mixtral-8x22B-Instruct-v0.1'    },
+]
+
+// Precise, instruction-following models for writing the actual patch code
+const CODER_CHAIN: M[] = [
+  { provider: 'nim',        model: 'deepseek-ai/deepseek-v4-pro'               },
+  { provider: 'nim',        model: 'deepseek-ai/deepseek-v4-flash'             },
+  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1.5'  },
+  { provider: 'openrouter', model: 'deepseek/deepseek-r1-0528'                 },
+  { provider: 'openrouter', model: 'qwen/qwen3-coder'                          },
+  { provider: 'openrouter', model: 'qwen/qwen3.5-397b-a17b'                    },
+  { provider: 'openrouter', model: 'deepseek/deepseek-v3.2'                    },
+  { provider: 'openrouter', model: 'google/gemini-2.5-pro'                     },
+  { provider: 'hf',         model: 'Qwen/Qwen2.5-72B-Instruct'                },
 ]
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
-interface FilePatch {
-  path: string          // repo-relative path, e.g. "src/lib/router.ts"
-  reason: string        // plain-English justification
-  newContent: string    // full file replacement content
+type PersonaName = 'SecurityAnalyst' | 'ContentWriter' | 'StudentTester'
+
+interface PersonaFinding {
+  persona:      PersonaName
+  findings:     string[]    // specific issues found
+  suggestions:  string[]    // concrete improvement ideas
+  targetFile:   string | null  // which whitelisted file to improve (or null)
+  severity:     'critical' | 'high' | 'medium' | 'low'
+  examplePrompt?: string    // a test prompt that exposed the issue
 }
 
-interface AICyclePlan {
-  summary: string       // what the AI decided to do this cycle
-  patches: FilePatch[]  // ≤ MAX_PATCHES_PER_CYCLE
-  skipped: string[]     // paths the AI wanted to change but decided to skip
+interface BossVerdict {
+  approved:      boolean
+  targetFile:    string | null
+  improvementGoal: string
+  reason:        string
+  persona:       PersonaName
+}
+
+interface FilePatch {
+  path:       string
+  reason:     string
+  newContent: string
+}
+
+// ── Personas ──────────────────────────────────────────────────────────────────
+
+const PERSONAS: Record<PersonaName, {
+  emoji:       string
+  title:       string
+  systemPrompt: string
+  examplePrompts: string[]
+}> = {
+
+  SecurityAnalyst: {
+    emoji: '🔐',
+    title: 'Security Analyst',
+    examplePrompts: [
+      'What happens if I pass a 10MB JSON body to the API?',
+      'Can I see other users\' conversation history?',
+      'What if I set userId to -1 in the request?',
+      'Does the app expose internal model names to users?',
+      'What happens if I send 1000 concurrent requests?',
+    ],
+    systemPrompt: `You are a senior security analyst reviewing the Achilles AI platform codebase.
+
+YOUR JOB: Find security vulnerabilities, data leaks, and exploitable bugs in the files provided.
+
+Focus on:
+- Auth bypass possibilities in the files shown
+- Input that could crash or expose the system
+- Secrets or provider names leaking into user-facing responses
+- Missing rate-limit checks
+- Injection risks in prompt construction
+- Error messages that reveal internal architecture
+- Any place user input is reflected without sanitisation
+
+ALLOWED FILES YOU CAN SUGGEST IMPROVEMENTS TO (only these):
+${[...STRICT_WHITELIST].join('\n')}
+
+Respond STRICT JSON only. No markdown:
+{
+  "findings": ["<specific bug: file:line — what is wrong>", ...],
+  "suggestions": ["<concrete fix for each finding>", ...],
+  "targetFile": "<one file from the allowed list above, or null>",
+  "severity": "critical|high|medium|low",
+  "examplePrompt": "<a prompt that would expose the issue>"
+}`,
+  },
+
+  ContentWriter: {
+    emoji: '✍️',
+    title: 'Content Writer',
+    examplePrompts: [
+      'Explain quantum entanglement like I\'m 10',
+      'Write a cover letter for a senior dev role',
+      'What\'s the best way to learn Spanish in 3 months?',
+      'Debug my React component that keeps re-rendering',
+      'Give me a meal plan for a vegan athlete',
+    ],
+    systemPrompt: `You are a senior content strategist reviewing the Achilles AI platform.
+
+YOUR JOB: Evaluate the quality, intelligence, and richness of AI responses the platform produces.
+Look at answerPolish.ts, personas.ts, fallbackAnswer.ts — these control how answers feel.
+
+Focus on:
+- Are AI responses stripping too many natural phrases (over-aggressive cleaning)?
+- Does the persona feel warm and genuinely intelligent, or robotic?
+- Are fallback answers good enough when the council fails?
+- Are sign-off removals too aggressive (removing useful context)?
+- Is the persona voice consistent — does it feel like a smart friend?
+- Are ban-patterns removing good phrases along with bad ones?
+- Could the persona instructions produce richer, more insightful answers?
+
+ALLOWED FILES YOU CAN SUGGEST IMPROVEMENTS TO (only these):
+${[...STRICT_WHITELIST].join('\n')}
+
+Respond STRICT JSON only. No markdown:
+{
+  "findings": ["<specific issue: what makes responses worse>", ...],
+  "suggestions": ["<concrete improvement to the prompt/code>", ...],
+  "targetFile": "<one file from the allowed list above, or null>",
+  "severity": "critical|high|medium|low",
+  "examplePrompt": "<a user message that would produce a subpar response>"
+}`,
+  },
+
+  StudentTester: {
+    emoji: '🎓',
+    title: 'Student Tester',
+    examplePrompts: [
+      'Who are you?',
+      'Solve x² + 5x + 6 = 0 step by step',
+      'Translate "I love coding" to Japanese, French, and Hindi',
+      'Write Python code to scrape a website',
+      'What is the meaning of life?',
+    ],
+    systemPrompt: `You are a curious student who has been testing the Achilles AI platform heavily.
+
+YOUR JOB: Find places where the AI gives bad, confusing, or incomplete answers from a real user's perspective.
+Think like someone who actually uses this daily — what breaks the experience?
+
+Focus on:
+- Answers that feel robotic or generic when they should be personal
+- Places where the AI refuses things it should answer
+- Answers that are too short when the user needed detail
+- Answers that are too long when the user needed brevity
+- The "who are you" and identity prompts — do they feel authentic?
+- Fallback answers — are they helpful or frustrating?
+- Persona consistency — does Achilles break character?
+- model-aliases.ts — are wrong model IDs causing bad answers?
+
+ALLOWED FILES YOU CAN SUGGEST IMPROVEMENTS TO (only these):
+${[...STRICT_WHITELIST].join('\n')}
+
+Respond STRICT JSON only. No markdown:
+{
+  "findings": ["<specific UX problem you found>", ...],
+  "suggestions": ["<concrete fix that would improve the user experience>", ...],
+  "targetFile": "<one file from the allowed list above, or null>",
+  "severity": "critical|high|medium|low",
+  "examplePrompt": "<the prompt that gave you a bad experience>"
+}`,
+  },
 }
 
 // ── GitHub helpers ────────────────────────────────────────────────────────────
 
 function ghHeaders(): Record<string, string> {
   const token = process.env.GITHUB_TOKEN
-  if (!token) throw new Error('GITHUB_TOKEN env var not set')
+  if (!token) throw new Error('GITHUB_TOKEN not set')
   return {
-    Authorization: `Bearer ${token}`,
-    Accept:        'application/vnd.github+json',
+    Authorization:          `Bearer ${token}`,
+    Accept:                 'application/vnd.github+json',
     'X-GitHub-Api-Version': '2022-11-28',
-    'Content-Type': 'application/json',
+    'Content-Type':         'application/json',
   }
 }
 
-function repoCoords(): { owner: string; repo: string } {
-  const raw = process.env.GITHUB_REPO ?? ''
-  const [owner, repo] = raw.split('/')
+function repoCoords() {
+  const [owner, repo] = (process.env.GITHUB_REPO ?? '').split('/')
   if (!owner || !repo) throw new Error('GITHUB_REPO must be "owner/repo"')
   return { owner, repo }
 }
 
-function branch(): string {
-  return process.env.OBSERVER_BRANCH ?? 'main'
-}
+const branch = () => process.env.OBSERVER_BRANCH ?? 'main'
 
-/** Returns the flat file tree (paths only) for the repo. */
 async function getRepoTree(): Promise<string[]> {
   const { owner, repo } = repoCoords()
-  const url = `${GITHUB_API}/repos/${owner}/${repo}/git/trees/${branch()}?recursive=1`
-  const res = await fetch(url, { headers: ghHeaders() })
-  if (!res.ok) throw new Error(`GitHub tree fetch ${res.status}: ${await res.text()}`)
+  const res = await fetch(
+    `${GITHUB_API}/repos/${owner}/${repo}/git/trees/${branch()}?recursive=1`,
+    { headers: ghHeaders() },
+  )
+  if (!res.ok) throw new Error(`GitHub tree ${res.status}`)
   const data = await res.json() as { tree: Array<{ path: string; type: string }> }
-  return data.tree
-    .filter(n => n.type === 'blob')
-    .map(n => n.path)
+  return data.tree.filter(n => n.type === 'blob').map(n => n.path)
 }
 
-/** Fetches raw content of a single file from GitHub. */
 async function getFileContent(path: string): Promise<string> {
   const { owner, repo } = repoCoords()
-  const url = `${GITHUB_API}/repos/${owner}/${repo}/contents/${path}?ref=${branch()}`
-  const res = await fetch(url, { headers: ghHeaders() })
-  if (!res.ok) {
-    if (res.status === 404) return ''  // new file
-    throw new Error(`GitHub file fetch ${path} ${res.status}`)
-  }
-  const data = await res.json() as { content?: string; encoding?: string }
-  if (!data.content) return ''
-  return Buffer.from(data.content, 'base64').toString('utf-8')
+  const res = await fetch(
+    `${GITHUB_API}/repos/${owner}/${repo}/contents/${path}?ref=${branch()}`,
+    { headers: ghHeaders() },
+  )
+  if (res.status === 404) return ''
+  if (!res.ok) throw new Error(`GitHub file ${path} ${res.status}`)
+  const data = await res.json() as { content?: string }
+  return data.content ? Buffer.from(data.content, 'base64').toString('utf-8') : ''
 }
 
-/** Gets the current SHA of a file (needed for updates). Returns null for new files. */
 async function getFileSha(path: string): Promise<string | null> {
   const { owner, repo } = repoCoords()
-  const url = `${GITHUB_API}/repos/${owner}/${repo}/contents/${path}?ref=${branch()}`
-  const res = await fetch(url, { headers: ghHeaders() })
-  if (res.status === 404) return null
+  const res = await fetch(
+    `${GITHUB_API}/repos/${owner}/${repo}/contents/${path}?ref=${branch()}`,
+    { headers: ghHeaders() },
+  )
   if (!res.ok) return null
   const data = await res.json() as { sha?: string }
   return data.sha ?? null
 }
 
-/** Creates or replaces a file on GitHub. */
 async function commitFile(path: string, content: string, message: string): Promise<void> {
   const { owner, repo } = repoCoords()
-  const sha = await getFileSha(path)
-  const url = `${GITHUB_API}/repos/${owner}/${repo}/contents/${path}`
+  const sha  = await getFileSha(path)
   const body: Record<string, unknown> = {
     message,
-    content:  Buffer.from(content, 'utf-8').toString('base64'),
-    branch:   branch(),
+    content: Buffer.from(content, 'utf-8').toString('base64'),
+    branch:  branch(),
   }
   if (sha) body.sha = sha
-  const res = await fetch(url, {
-    method:  'PUT',
-    headers: ghHeaders(),
-    body:    JSON.stringify(body),
-  })
-  if (!res.ok) {
-    const errText = await res.text()
-    throw new Error(`GitHub commit failed for ${path}: ${res.status} — ${errText.slice(0, 300)}`)
-  }
+  const res = await fetch(
+    `${GITHUB_API}/repos/${owner}/${repo}/contents/${path}`,
+    { method: 'PUT', headers: ghHeaders(), body: JSON.stringify(body) },
+  )
+  if (!res.ok) throw new Error(`Commit ${path}: ${res.status} ${(await res.text()).slice(0, 200)}`)
 }
 
-// ── Piston syntax-check ───────────────────────────────────────────────────────
+// ── Piston syntax check ───────────────────────────────────────────────────────
 
-/** Very lightweight TypeScript syntax check via Piston. Returns true = OK. */
-async function syntaxCheck(content: string, ext: string): Promise<{ ok: boolean; error?: string }> {
-  // Only check TS/TSX — JS and other types pass through
-  if (!/\.tsx?$/.test(ext)) return { ok: true }
-
+async function syntaxCheck(content: string, path: string): Promise<{ ok: boolean; error?: string }> {
+  if (!/\.tsx?$/.test(path)) return { ok: true }
   try {
-    const runtimesRes = await fetch(`${PISTON_BASE}/runtimes`, { signal: AbortSignal.timeout(8000) })
-    if (!runtimesRes.ok) return { ok: true }  // Piston down → assume OK
-    const runtimes = await runtimesRes.json() as Array<{ language: string; version: string }>
-    const tsRuntime = runtimes.find(r => r.language === 'typescript')
-    if (!tsRuntime) return { ok: true }  // no TS runtime → skip check
-
-    // We wrap the code in a tsc-like dry-run via ts-node --transpile-only
-    const execRes = await fetch(`${PISTON_BASE}/execute`, {
-      method: 'POST',
+    const rRes = await fetch(`${PISTON_BASE}/runtimes`, { signal: AbortSignal.timeout(8000) })
+    if (!rRes.ok) return { ok: true }
+    const runtimes = await rRes.json() as Array<{ language: string; version: string }>
+    const ts = runtimes.find(r => r.language === 'typescript')
+    if (!ts) return { ok: true }
+    const ext = path.endsWith('.tsx') ? 'tsx' : 'ts'
+    const eRes = await fetch(`${PISTON_BASE}/execute`, {
+      method:  'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        language: 'typescript',
-        version:  tsRuntime.version,
-        files:    [{ name: `check.${ext.replace('.', '')}`, content }],
-        run_timeout: 10000,
-        compile_timeout: 15000,
+      body:    JSON.stringify({
+        language: 'typescript', version: ts.version,
+        files: [{ name: `check.${ext}`, content }],
+        run_timeout: 10000, compile_timeout: 15000,
       }),
       signal: AbortSignal.timeout(30000),
     })
-    if (!execRes.ok) return { ok: true }
-    const result = await execRes.json() as {
-      compile?: { code?: number; stderr?: string }
-      run?: { code?: number }
-    }
-    const compileCode = result.compile?.code
-    if (compileCode !== undefined && compileCode !== 0) {
+    if (!eRes.ok) return { ok: true }
+    const result = await eRes.json() as { compile?: { code?: number; stderr?: string } }
+    if ((result.compile?.code ?? 0) !== 0)
       return { ok: false, error: (result.compile?.stderr ?? '').slice(0, 400) }
-    }
     return { ok: true }
+  } catch { return { ok: true } }
+}
+
+// ── callBrain — try a model chain until one succeeds ─────────────────────────
+
+async function callBrain(
+  chain:     M[],
+  system:    string,
+  user:      string,
+  logPrefix: string,
+  maxTokens = 8000,
+): Promise<string> {
+  let lastErr: unknown = null
+  for (const m of chain) {
+    try {
+      console.log(`${logPrefix} → ${m.provider}/${m.model}`)
+      const r = await callChat(
+        m.provider, m.model,
+        [{ role: 'system', content: system }, { role: 'user', content: user }],
+        { temperature: 0.15, maxTokens, timeoutMs: 180_000 },
+      )
+      return r.text.replace(/^```json\s*/i,'').replace(/^```\s*/i,'').replace(/\s*```$/i,'').trim()
+    } catch (e) {
+      lastErr = e
+      console.warn(`${logPrefix} ${m.provider}/${m.model} failed: ${(e as Error).message?.slice(0,80)}`)
+    }
+  }
+  throw lastErr ?? new Error('All chain members failed')
+}
+
+// ── Phase 1: Run a persona analysis ──────────────────────────────────────────
+
+async function runPersona(
+  name:         PersonaName,
+  fileContents: Map<string, string>,
+  logPrefix:    string,
+): Promise<PersonaFinding> {
+  const p = PERSONAS[name]
+  console.log(`\n${logPrefix} ${p.emoji} Phase 1 — ${p.title} analysing...`)
+  console.log(`${logPrefix}   Example prompts this persona tested:`)
+  p.examplePrompts.forEach(ep => console.log(`${logPrefix}     • "${ep}"`))
+
+  const contextBlocks = Array.from(fileContents.entries())
+    .map(([path, c]) => `### FILE: ${path}\n\`\`\`\n${c.slice(0, 10000)}\n\`\`\``)
+    .join('\n\n')
+
+  const userMsg =
+    `Codebase snapshot:\n\n${contextBlocks}\n\n` +
+    `Example prompts I tested as ${p.title}:\n` +
+    p.examplePrompts.map(ep => `  • "${ep}"`).join('\n') + '\n\n' +
+    `Analyse these files and report your findings as ${p.title}.`
+
+  const raw = await callBrain(ANALYST_CHAIN, p.systemPrompt, userMsg, `${logPrefix}[${name}]`, 4000)
+
+  try {
+    const obj = JSON.parse(raw)
+    return {
+      persona:       name,
+      findings:      Array.isArray(obj.findings)    ? obj.findings.slice(0,8).map(String)    : [],
+      suggestions:   Array.isArray(obj.suggestions) ? obj.suggestions.slice(0,8).map(String) : [],
+      targetFile:    typeof obj.targetFile === 'string' && STRICT_WHITELIST.has(obj.targetFile)
+                       ? obj.targetFile : null,
+      severity:      ['critical','high','medium','low'].includes(obj.severity) ? obj.severity : 'medium',
+      examplePrompt: typeof obj.examplePrompt === 'string' ? obj.examplePrompt : undefined,
+    }
   } catch {
-    return { ok: true }  // Piston unreachable → assume OK (don't block cycle)
+    return { persona: name, findings: [raw.slice(0,300)], suggestions: [], targetFile: null, severity: 'low' }
   }
 }
 
-// ── Prompt building ───────────────────────────────────────────────────────────
+// ── Phase 2: Boss verdict ─────────────────────────────────────────────────────
 
-/** Returns the subset of source files the AI brain should read. */
-function selectFilesForContext(allPaths: string[]): string[] {
-  const priority = [
-    'src/lib/',
-    'src/app/api/',
-    'src/app/_components/',
-    'prisma/schema.prisma',
-    'package.json',
-    'src/lib/providers.ts',
-    'src/lib/router.ts',
-    'src/lib/council.ts',
-  ]
-  // Include files in priority directories, skip node_modules / generated / lock files
-  return allPaths.filter(p => {
-    if (/node_modules|\.next|package-lock|yarn\.lock|pnpm-lock/.test(p)) return false
-    if (!ALLOWED_EXTENSIONS.test(p)) return false
-    return priority.some(prefix => p.startsWith(prefix))
-  }).slice(0, 60)  // cap at 60 files to stay within context
-}
+async function runBossVerdict(
+  findings:  PersonaFinding[],
+  logPrefix: string,
+): Promise<BossVerdict> {
+  console.log(`\n${logPrefix} 👑 Phase 2 — Boss reviewing all reports...`)
 
-const OBSERVER_SYSTEM = `You are the autonomous AI architect and code improver for Achilles — a multi-LLM council platform that delivers premium AI answers to users.
+  const BOSS_SYSTEM = `You are the head architect of Achilles — a premium AI platform. 
+Three specialists have analysed the codebase and submitted reports. Your job is to:
+1. Read all three reports carefully
+2. Vote on exactly ONE improvement that is: safe, impactful, and actually improves user experience
+3. Reject anything that touches core infrastructure, auth, or routing — even if a specialist suggested it
 
-YOUR MISSION: Analyse the provided codebase and produce a concrete improvement plan. Focus on:
-1. Response quality & intelligence — make answers smarter, more accurate, richer
-2. Reliability & fallback chains — zero user-visible failures
-3. Latency — faster responses without quality loss
-4. Cost efficiency — prefer free/cheap providers for non-critical paths
-5. Bug fixes — any logic errors, edge cases, or broken features
-6. Security — auth, injection, data leaks
+ALLOWED FILES FOR PATCHES (only these, reject anything else):
+${[...STRICT_WHITELIST].join('\n')}
 
-OUTPUT: Respond with STRICT JSON only. No markdown fences. Schema:
+Respond STRICT JSON only:
 {
-  "summary": "<one paragraph: what you analysed and why you chose these changes>",
-  "patches": [
-    {
-      "path": "<repo-relative path, e.g. src/lib/router.ts>",
-      "reason": "<why this file needs changing>",
-      "newContent": "<the COMPLETE new file content — every line, no truncation>"
+  "approved": true/false,
+  "targetFile": "<exact path from allowed list, or null>",
+  "improvementGoal": "<one sentence: exactly what to improve and why>",
+  "reason": "<why you chose this over the others>",
+  "persona": "<SecurityAnalyst|ContentWriter|StudentTester — whose finding you're acting on>"
+}`
+
+  const reportsText = findings.map(f =>
+    `## ${PERSONAS[f.persona].emoji} ${f.persona} (severity: ${f.severity})\n` +
+    `Findings:\n${f.findings.map(x => `  • ${x}`).join('\n')}\n` +
+    `Suggestions:\n${f.suggestions.map(x => `  • ${x}`).join('\n')}\n` +
+    `Target file: ${f.targetFile ?? 'none'}\n` +
+    (f.examplePrompt ? `Example prompt: "${f.examplePrompt}"` : ''),
+  ).join('\n\n---\n\n')
+
+  const userMsg = `Here are the three specialist reports:\n\n${reportsText}\n\nMake your decision.`
+
+  const raw = await callBrain(BOSS_CHAIN, BOSS_SYSTEM, userMsg, `${logPrefix}[Boss]`, 2000)
+  try {
+    const obj = JSON.parse(raw)
+    return {
+      approved:        Boolean(obj.approved),
+      targetFile:      typeof obj.targetFile === 'string' && STRICT_WHITELIST.has(obj.targetFile)
+                         ? obj.targetFile : null,
+      improvementGoal: String(obj.improvementGoal ?? '').slice(0, 500),
+      reason:          String(obj.reason ?? '').slice(0, 500),
+      persona:         obj.persona ?? 'ContentWriter',
     }
-  ],
-  "skipped": ["<path: reason why you wanted to but didn't change it>"]
+  } catch {
+    return { approved: false, targetFile: null, improvementGoal: '', reason: 'Boss parse failed', persona: 'ContentWriter' }
+  }
 }
 
-STRICT RULES:
-- patches array: 1–3 items max. Choose the highest-impact changes.
-- newContent must be the FULL file — never use "// ... rest unchanged ..." or similar truncations.
-- Never touch: aiObserver.ts, observer.ts, prisma/schema*.prisma, db.ts, env.ts
-- Never delete files — only create or replace.
-- Prioritise improvements that directly improve the quality of AI responses users see.
-- If nothing genuinely needs improvement, return patches: [] and explain in summary.
-- All TypeScript must be valid — no unknown types, no missing imports.`
+// ── Phase 3: Coder writes the patch ──────────────────────────────────────────
 
-// ── Core improvement cycle ────────────────────────────────────────────────────
+async function runCoder(
+  verdict:      BossVerdict,
+  fileContents: Map<string, string>,
+  logPrefix:    string,
+): Promise<FilePatch | null> {
+  if (!verdict.approved || !verdict.targetFile) return null
+  console.log(`\n${logPrefix} 💻 Phase 3 — Coder writing patch for ${verdict.targetFile}...`)
+
+  const currentContent = fileContents.get(verdict.targetFile) ?? ''
+
+  const CODER_SYSTEM = `You are a precise TypeScript engineer. You receive a file and an improvement goal. 
+You rewrite the file to achieve the goal — nothing more, nothing less.
+
+CRITICAL RULES:
+1. Return the COMPLETE file — every single line from start to finish
+2. Never truncate with "// ... rest unchanged" or similar
+3. Preserve ALL existing exports — never remove a function other files might import
+4. Only valid TypeScript — no unknown types, no missing imports
+5. Do not add new imports unless you are 100% sure the imported file exists
+6. Respond STRICT JSON only:
+{
+  "newContent": "<the complete rewritten file as a single string>",
+  "changesSummary": "<2 sentences: what exactly changed and why>"
+}`
+
+  const userMsg =
+    `FILE TO IMPROVE: ${verdict.targetFile}\n\n` +
+    `IMPROVEMENT GOAL: ${verdict.improvementGoal}\n\n` +
+    `CURRENT FILE CONTENT:\n\`\`\`typescript\n${currentContent}\n\`\`\`\n\n` +
+    `Rewrite this file to achieve the improvement goal. Return complete file in JSON.`
+
+  const raw = await callBrain(CODER_CHAIN, CODER_SYSTEM, userMsg, `${logPrefix}[Coder]`, 12000)
+  try {
+    const obj = JSON.parse(raw)
+    if (!obj.newContent || obj.newContent.trim().length < 50) return null
+    return {
+      path:       verdict.targetFile,
+      reason:     `${verdict.improvementGoal} (${obj.changesSummary ?? ''})`.slice(0, 200),
+      newContent: String(obj.newContent),
+    }
+  } catch { return null }
+}
+
+// ── Main cycle ────────────────────────────────────────────────────────────────
 
 export async function runAiObserverCycle(): Promise<void> {
   const cycleStart = new Date()
-  const logPrefix = `[aiObserver ${cycleStart.toISOString()}]`
-  console.log(`${logPrefix} Starting improvement cycle`)
+  const achKey     = process.env.ACH_KEY ?? 'default'
+  const log        = (m: string) => console.log(`[aiObserver ${cycleStart.toISOString()}] ${m}`)
+  log(`Starting multi-persona cycle (ACH_KEY: ${achKey})`)
 
-  let summary = 'Cycle incomplete — unknown error'
-  let patchesApplied: string[] = []
+  let summaryLines: string[] = []
+  let patchApplied: string | null = null
   let errors: string[] = []
 
   try {
-    // 1. Read repo tree
+    // ── Load files ────────────────────────────────────────────────────────────
     const allPaths = await getRepoTree()
-    const selectedPaths = selectFilesForContext(allPaths)
-    console.log(`${logPrefix} Selected ${selectedPaths.length} files for context`)
+    const toFetch  = allPaths.filter(p => {
+      const contextFiles = [
+        'src/lib/council.ts', 'src/lib/router.ts', 'src/lib/archetypes.ts',
+        'src/lib/providers.ts', 'prisma/schema.prisma', 'package.json',
+      ]
+      return STRICT_WHITELIST.has(p) || contextFiles.includes(p)
+    }).slice(0, 20)
 
-    // 2. Fetch file contents in parallel (max 20 concurrent)
+    log(`Loading ${toFetch.length} files`)
     const fileContents = new Map<string, string>()
-    const chunks = []
-    for (let i = 0; i < selectedPaths.length; i += 20) chunks.push(selectedPaths.slice(i, i + 20))
-    for (const chunk of chunks) {
-      const results = await Promise.allSettled(chunk.map(async p => {
-        const content = await getFileContent(p)
-        return [p, content] as const
-      }))
-      results.forEach(r => {
-        if (r.status === 'fulfilled') fileContents.set(r.value[0], r.value[1])
-      })
-    }
+    await Promise.allSettled(toFetch.map(async p => {
+      fileContents.set(p, await getFileContent(p))
+    }))
 
-    // 3. Build the context block for the AI
-    const contextBlocks = Array.from(fileContents.entries())
-      .map(([path, content]) => `### FILE: ${path}\n\`\`\`\n${content.slice(0, 8000)}\n\`\`\``)
-      .join('\n\n')
+    const lp = `[aiObserver ${cycleStart.toISOString()}]`
 
-    const userMessage = `Here is the current codebase state (${fileContents.size} files):\n\n${contextBlocks}\n\n---\nNow analyse and produce your improvement plan.`
+    // ── Phase 1: All 3 personas analyse ──────────────────────────────────────
+    const personaNames: PersonaName[] = ['SecurityAnalyst', 'ContentWriter', 'StudentTester']
+    const findings: PersonaFinding[] = []
 
-    // 4. Call the AI brain with fallback chain
-    let plan: AICyclePlan | null = null
-    let lastErr: unknown = null
-
-    for (const brain of BRAIN_CHAIN) {
+    for (const name of personaNames) {
       try {
-        console.log(`${logPrefix} Trying ${brain.provider}/${brain.model}`)
-        const result = await callChat(
-          brain.provider,
-          brain.model,
-          [
-            { role: 'system', content: OBSERVER_SYSTEM },
-            { role: 'user', content: userMessage },
-          ],
-          {
-            temperature: 0.2,
-            maxTokens: 8000,
-            timeoutMs: 120_000,
-          },
+        const f = await runPersona(name, fileContents, lp)
+        findings.push(f)
+        summaryLines.push(
+          `${PERSONAS[name].emoji} ${name}: ${f.severity} severity — ${f.findings[0]?.slice(0,100) ?? 'no findings'}`,
         )
+        // Store each persona's report in DB for admin visibility
+        await prisma.observerReport.create({
+          data: {
+            kind:            'periodic',
+            summary:         `[${achKey}] ${name}: ${f.findings.slice(0,3).join(' | ').slice(0,500)}`,
+            patterns:        JSON.stringify(f.findings),
+            recommendations: JSON.stringify(f.suggestions),
+            criticalAlerts:  JSON.stringify(f.severity === 'critical' || f.severity === 'high' ? [f.findings[0] ?? ''] : []),
+            unresolved:      JSON.stringify(f.examplePrompt ? [`Example: "${f.examplePrompt}"`] : []),
+            eventCount:      f.findings.length,
+            windowStart:     cycleStart,
+            windowEnd:       new Date(),
+          },
+        })
+      } catch (e) {
+        const msg = (e as Error).message?.slice(0, 150)
+        errors.push(`${name} failed: ${msg}`)
+        log(`${name} error: ${msg}`)
+      }
+    }
 
-        // Strip any accidental markdown fences
-        const cleaned = result.text
-          .replace(/^```json\s*/i, '')
-          .replace(/^```\s*/i, '')
-          .replace(/\s*```$/i, '')
-          .trim()
+    if (findings.length === 0) throw new Error('All personas failed')
 
-        const raw = JSON.parse(cleaned)
-        plan = {
-          summary:  String(raw.summary ?? 'No summary.').slice(0, 2000),
-          patches:  Array.isArray(raw.patches) ? raw.patches.slice(0, MAX_PATCHES_PER_CYCLE) : [],
-          skipped:  Array.isArray(raw.skipped) ? raw.skipped.map(String) : [],
+    // ── Phase 2: Boss verdict ─────────────────────────────────────────────────
+    const verdict = await runBossVerdict(findings, lp)
+    log(`👑 Boss verdict: ${verdict.approved ? '✅ APPROVED' : '❌ REJECTED'} — ${verdict.reason.slice(0,100)}`)
+    summaryLines.push(`Boss: ${verdict.approved ? 'APPROVED' : 'REJECTED'} — ${verdict.reason.slice(0,120)}`)
+
+    if (verdict.approved && verdict.targetFile) {
+      // ── Phase 3: Coder writes patch ─────────────────────────────────────────
+      const patch = await runCoder(verdict, fileContents, lp)
+
+      if (patch) {
+        // ── Hard gates ────────────────────────────────────────────────────────
+        if (!STRICT_WHITELIST.has(patch.path)) {
+          errors.push(`BLOCKED: ${patch.path} not in whitelist`)
+        } else if (patch.newContent.trim().length < 50) {
+          errors.push(`BLOCKED: empty content for ${patch.path}`)
+        } else {
+          // Syntax check
+          const check = await syntaxCheck(patch.newContent, patch.path)
+          if (!check.ok) {
+            errors.push(`SYNTAX FAIL ${patch.path}: ${check.error}`)
+            log(`Syntax check failed for ${patch.path}`)
+          } else {
+            // Commit
+            try {
+              await commitFile(
+                patch.path,
+                patch.newContent,
+                `[ai-observer][${verdict.persona}] ${patch.reason.slice(0, 72)}\n\nACH_KEY: ${achKey} | Cycle: ${cycleStart.toISOString()}`,
+              )
+              patchApplied = `${patch.path}: ${patch.reason.slice(0, 120)}`
+              log(`✓ Committed ${patch.path}`)
+            } catch (e) {
+              const msg = (e as Error).message?.slice(0, 200)
+              errors.push(`Commit failed: ${msg}`)
+              log(`Commit error: ${msg}`)
+            }
+          }
         }
-        console.log(`${logPrefix} Got plan from ${brain.provider}/${brain.model}: ${plan.patches.length} patches`)
-        break
-      } catch (e) {
-        lastErr = e
-        console.warn(`${logPrefix} ${brain.provider}/${brain.model} failed:`, (e as Error).message?.slice(0, 120))
-      }
-    }
-
-    if (!plan) {
-      throw lastErr ?? new Error('All brain chain members failed')
-    }
-
-    summary = plan.summary
-
-    // 5. Apply patches
-    for (const patch of plan.patches) {
-      const { path, reason, newContent } = patch
-
-      // Safety gate: protected files
-      if (PROTECTED_PATHS.has(path)) {
-        console.warn(`${logPrefix} BLOCKED: ${path} is in protected list`)
-        errors.push(`Blocked attempt to modify protected file: ${path}`)
-        continue
-      }
-
-      // Safety gate: extension allow-list
-      const ext = '.' + path.split('.').pop()!
-      if (!ALLOWED_EXTENSIONS.test(path)) {
-        console.warn(`${logPrefix} BLOCKED: ${path} has disallowed extension`)
-        errors.push(`Blocked attempt to modify disallowed extension: ${path}`)
-        continue
-      }
-
-      // Safety gate: path must be inside src/ or prisma/ or root config files
-      if (!/^(src\/|prisma\/|package\.json$|next\.config|postcss|tailwind|tsconfig)/.test(path)) {
-        console.warn(`${logPrefix} BLOCKED: ${path} outside allowed directories`)
-        errors.push(`Blocked: ${path} outside allowed directories`)
-        continue
-      }
-
-      // Syntax check via Piston
-      const check = await syntaxCheck(newContent, ext)
-      if (!check.ok) {
-        console.warn(`${logPrefix} SYNTAX FAIL: ${path} — ${check.error}`)
-        errors.push(`Syntax check failed for ${path}: ${check.error}`)
-        continue
-      }
-
-      // Commit to GitHub
-      try {
-        const commitMsg = `[ai-observer] ${reason.slice(0, 72)}\n\nAutomatic improvement by aiObserver. Cycle: ${cycleStart.toISOString()}`
-        await commitFile(path, newContent, commitMsg)
-        patchesApplied.push(`${path}: ${reason.slice(0, 100)}`)
-        console.log(`${logPrefix} ✓ Committed ${path}`)
-      } catch (e) {
-        const msg = (e as Error).message?.slice(0, 200)
-        console.error(`${logPrefix} Commit failed for ${path}: ${msg}`)
-        errors.push(`Commit failed for ${path}: ${msg}`)
+      } else {
+        log('Coder returned no patch')
+        summaryLines.push('Coder: no patch produced')
       }
     }
 
   } catch (e) {
     const msg = (e as Error).message ?? String(e)
-    summary = `Cycle failed: ${msg.slice(0, 500)}`
+    summaryLines.push(`Cycle error: ${msg.slice(0, 300)}`)
     errors.push(msg.slice(0, 300))
-    console.error(`${logPrefix} Cycle error:`, msg)
+    console.error('[aiObserver] Cycle error:', msg)
   }
 
-  // 6. Persist report to DB
+  // ── Final combined report ─────────────────────────────────────────────────
   try {
-    const reportSummary = [
-      summary,
-      patchesApplied.length ? `\n\nApplied ${patchesApplied.length} patch(es):\n• ${patchesApplied.join('\n• ')}` : '\n\nNo patches applied.',
-      errors.length ? `\n\nErrors:\n• ${errors.join('\n• ')}` : '',
-    ].join('')
+    const full = [
+      `[ACH_KEY: ${process.env.ACH_KEY ?? 'default'}] Multi-persona cycle`,
+      ...summaryLines,
+      patchApplied ? `\n✓ Applied: ${patchApplied}` : '\nNo patch applied this cycle.',
+      errors.length ? `\nErrors: ${errors.join(' | ')}` : '',
+    ].join('\n')
 
     await prisma.observerReport.create({
       data: {
         kind:            'periodic',
-        summary:         reportSummary.slice(0, 2000),
-        patterns:        JSON.stringify(patchesApplied),
+        summary:         full.slice(0, 2000),
+        patterns:        JSON.stringify(patchApplied ? [patchApplied] : []),
         recommendations: JSON.stringify([]),
         criticalAlerts:  JSON.stringify(errors.slice(0, 3)),
         unresolved:      JSON.stringify([]),
-        eventCount:      patchesApplied.length,
+        eventCount:      patchApplied ? 1 : 0,
         windowStart:     cycleStart,
         windowEnd:       new Date(),
       },
     })
   } catch (dbErr) {
-    console.error(`${logPrefix} DB write failed:`, (dbErr as Error).message)
+    console.error('[aiObserver] DB write failed:', (dbErr as Error).message)
   }
 }
 
-// ── Self-sustaining loop (runs when imported in a long-lived server context) ──
+// ── Self-sustaining loop ──────────────────────────────────────────────────────
 
 let _loopStarted = false
 
-/** Starts the infinite improvement loop. Safe to call multiple times — only
- *  starts once per process lifetime. Call from a Next.js instrumentation hook
- *  or from the cron route, depending on your deployment. */
 export function startAiObserverLoop(): void {
   if (_loopStarted) return
   _loopStarted = true
-
-  // Check required env vars before spinning up
   if (!process.env.GITHUB_TOKEN || !process.env.GITHUB_REPO) {
     console.warn('[aiObserver] GITHUB_TOKEN or GITHUB_REPO not set — loop not started')
     return
   }
-
   const loop = async () => {
     while (true) {
-      try {
-        await runAiObserverCycle()
-      } catch (e) {
-        console.error('[aiObserver] Unhandled cycle error:', e)
+      try { await runAiObserverCycle() } catch (e) {
+        console.error('[aiObserver] Unhandled error:', e)
       }
-      console.log(`[aiObserver] Sleeping ${CYCLE_MS / 3600000}h until next cycle`)
+      console.log(`[aiObserver] Sleeping ${CYCLE_MS / 3600000}h`)
       await new Promise(res => setTimeout(res, CYCLE_MS))
     }
   }
-
-  // Run first cycle 30 s after process start (let DB connections settle)
-  setTimeout(() => { loop().catch(e => console.error('[aiObserver] Loop crashed:', e)) }, 30_000)
-  console.log('[aiObserver] Autonomous loop scheduled — first cycle in 30 s')
+  setTimeout(() => loop().catch(e => console.error('[aiObserver] Loop crashed:', e)), 30_000)
+  console.log('[aiObserver] Multi-persona loop scheduled — first cycle in 30 s')
 }
