@@ -240,7 +240,12 @@ export async function searchAugmentMessages(
   if (!['chat', 'research', 'trivial', 'deep_reasoning'].includes(workflow)) {
     return { messages, backend: 'skip-workflow', resultCount: 0 }
   }
-  const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content?.trim() ?? ''
+  const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+  // Extract plain text from multimodal content (strip image_url parts)
+  const lastUser = (Array.isArray(lastUserRaw)
+    ? lastUserRaw.filter((p: any) => p?.type === 'text').map((p: any) => p.text).join(' ')
+    : lastUserRaw
+  ).trim()
   const skip = searchShouldSkip(lastUser)
   if (skip.skip) {
     return { messages, backend: `skip-${skip.reason}`, resultCount: 0 }
