@@ -448,51 +448,64 @@ async function pruneTeam(team: CouncilTeam, mode: DepthMode): Promise<CouncilTea
     seen.add(k); return true
   })
 
-  // Dynamic chain ranking — sort survivors by live health (last 6h):
-  //   primary key:   okRate (DESC) — never put a flapping model first
-  //   secondary key: p50LatencyMs (ASC) — faster wins ties
-  // The single-shot path uses members[0]; this guarantees it's the
-  // currently-strongest member, not just the one declared first in the
-  // static registry. Members with no recent calls get okRate=1 from
-  // getModelHealth, so cold paths aren't penalized.
+  // Dynamic chain ranking — sort survivors by provider priority, health, latency
+  const PROVIDER_PRIORITY: Record<string, number> = {
+    nim: 100,
+    openrouter: 95,
+    hf: 92,
+    deepseek: 90,
+    sambanova: 88,
+    zai: 86,
+    gemini: 84,
+    mistral: 82,
+    ai21: 80,
+    cerebras: 70,
+    groq: 60,
+  }
+
   const scored = await Promise.all(
     finalMembers.map(async (m) => {
       const h = await getModelHealth(m.provider, m.model)
-      return { m, okRate: h.okRate, p50: h.p50LatencyMs }
+
+      const providerScore = PROVIDER_PRIORITY[m.provider] ?? 50
+      const healthScore = h.okRate * 100
+      const latencyScore = Math.max(0, 100 - (h.p50LatencyMs / 50))
+
+      const score =
+        providerScore * 0.50 +
+        healthScore * 0.35 +
+        latencyScore * 0.15
+
+      return { m, score }
     }),
   )
-  scored.sort((a, b) => (b.okRate - a.okRate) || (a.p50 - b.p50))
+
+  scored.sort((a, b) => b.score - a.score)
   const rankedMembers = scored.map((s) => s.m)
 
   // Keep the original first member if everything got pruned, so we can fail
   // visibly rather than silently changing the answer's character.
   const safeMembers = rankedMembers.length > 0 ? rankedMembers : [team.members[0]]
 
-  // Judge fallback: Groq > Gemini > first member.
+  // Judge fallback: Gemini > Groq > first member.
   let judge = team.judge
   if (judge !== 'cohere_rerank' && (!avail.has(judge.provider) || !(await isHealthy(judge.provider, judge.model)))) {
-    judge = avail.has('groq')
-      ? { provider: 'groq', model: 'llama-3.3-70b-versatile' }
-      : avail.has('gemini')
-        ? { provider: 'gemini', model: 'gemini-2.5-flash-lite' }
-        : safeMembers[0]
+    judge = avail.has('gemini')
+      ? { provider: 'gemini', model: 'gemini-2.5-flash-lite' }
+      : safeMembers[0]
   }
   if (judge === 'cohere_rerank' && !env.cohereApiKey) {
-    judge = avail.has('groq')
-      ? { provider: 'groq', model: 'llama-3.3-70b-versatile' }
-      : avail.has('gemini')
-        ? { provider: 'gemini', model: 'gemini-2.5-flash-lite' }
-        : safeMembers[0]
+    judge = avail.has('gemini')
+      ? { provider: 'gemini', model: 'gemini-2.5-flash-lite' }
+      : safeMembers[0]
   }
 
-  // Synth fallback: Groq is the streamer-of-last-resort.
+  // Synth fallback: Gemini > null.
   let synth = team.synthesizer
   if (synth && (!avail.has(synth.provider) || !(await isHealthy(synth.provider, synth.model)))) {
-    synth = avail.has('groq')
-      ? { provider: 'groq', model: 'llama-3.3-70b-versatile' }
-      : avail.has('gemini')
-        ? { provider: 'gemini', model: 'gemini-2.5-flash' }
-        : null
+    synth = avail.has('gemini')
+      ? { provider: 'gemini', model: 'gemini-2.5-flash' }
+      : null
   }
 
   return { members: safeMembers, judge, synthesizer: synth }
@@ -523,24 +536,28 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
   // This runs for any workflow (router may pick 'creative' or 'chat').
   const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
   const lastUserText = typeof lastUserRaw === 'string' ? lastUserRaw : ''
-  let messagesWithImage = messages
+
   if (IMAGE_GEN_RE.test(lastUserText)) {
-    try {
-      const { generateImage } = await import('./imageGen')
-      const imgResult = await generateImage(lastUserText.slice(0, 500))
-      if (imgResult.ok) {
-        // Insert a system message that gives the model the real image URL.
-        // The model only needs to echo the markdown tag; it does not fabricate it.
-        const imageSystemMsg: ChatMessage = {
-          role: 'system',
-          content: `[GENERATED IMAGE]\n![generated image](${imgResult.url})\nThe image has been generated. Include the markdown above verbatim in your reply so the user sees it.`,
-        }
-        messagesWithImage = [...messages, imageSystemMsg]
+    const stream = (async function* (): AsyncGenerator<string, CouncilStats, void> {
+      yield 'Achillees is a text-to-text model and cannot generate images.'
+      return {
+        totalInputTokens: 0,
+        totalOutputTokens: 0,
+        perMember: [],
+        judgeUsed: 'none',
+        synthesizerUsed: null,
+        totalLatencyMs: 0,
       }
-    } catch {
-      // Image generation failed — continue without injection (model will explain gracefully).
+    })()
+
+    return {
+      stream,
+      decisionEcho: { ...decision },
+      team: rawTeam,
     }
   }
+
+  const messagesWithImage = messages
 
   // Music override: if creative arena and music keywords detected, inject
   // the Nemotron music model at position 0 (highest priority member).
