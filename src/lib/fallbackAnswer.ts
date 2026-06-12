@@ -42,14 +42,26 @@ function hardcodedReply(userPrompt: string): string | null {
   // "What can you do" family.
   if (/\b(?:what\s+can\s+you\s+do|what\s+do\s+you\s+do|how\s+do\s+you\s+work)\b/.test(t))
     return "Code, debugging, writing, research, explaining things, translating, talking through a decision — basically whatever you'd bring to a friend who happens to know a lot. What are you working on?"
-  // Bot/AI check.
-  if (/\b(?:are\s+you\s+(?:an?\s+)?(?:ai|bot|human|real))\b/.test(t))
-    return "Yep — I'm AI, Achilles specifically. Doesn't mean the conversation has to feel like one, though. What's up?"
+  // Bot/AI check — accepts "u"/"r" spellings and "for real".
+  if (/\b(?:are?\s+(?:you|u)\s+(?:an?\s+)?(?:ai|bot|robot|human|real)|are?\s+(?:you|u)\s+for\s+real|r\s+u\s+(?:real|an?\s+ai|a\s+bot))\b/.test(t))
+    return pick([
+      "Yep — AI, but hopefully the least robotic one you've talked to. What's up?",
+      "For real! Real AI, fake human. Either way I'm all ears — what's going on?",
+      "I am, yeah. Achilles. Doesn't mean this has to feel like talking to a machine, though. What's on your mind?",
+    ])
+  // Skepticism / pushback — "are u sure", "really?", "seriously", "no way".
+  if (/^(?:(?:are?\s+)?(?:you|u)\s+sure(?:\s+about\s+(?:that|it))?|really+|seriously+|for\s+real|no\s+way|fr)[!.?\s]*$/.test(t))
+    return pick([
+      "Dead sure. Want me to back it up?",
+      "Hundred percent. Try me.",
+      "Yep, sure about that one. What's making you doubt it?",
+      "Positive — but push back if something feels off. I can take it.",
+    ])
   // Model question.
   if (/\b(?:what\s+model\s+are\s+you|which\s+model|what(?:'s|\s+is)\s+your\s+model)\b/.test(t))
     return "I'm Achilles — that's really the part that matters here. I'd rather hear what you're working on than recite a spec sheet. What's up?"
-  // Greeting.
-  if (/^(?:hi|hello|hey|yo|sup|wassup|gm|howdy|hola|namaste|good\s*morning|good\s*afternoon|good\s*evening)\b[!.?\s]*$/.test(t))
+  // Greeting — accepts common misspellings (hlo, helo, hii, heyy, yoo).
+  if (/^(?:hi+|hello+|hlo|helo|hey+|yo+|sup|wassup|gm|howdy|hola|namaste|good\s*morning|good\s*afternoon|good\s*evening)\b[!.?\s]*$/.test(t))
     return pick([
       "Hey! What's going on?",
       "Hey — what are we working on today?",
@@ -65,6 +77,19 @@ function hardcodedReply(userPrompt: string): string | null {
       "Doing well — knee-deep in interesting stuff, as usual. How about you?",
       "Good, thanks for asking. What's going on with you?",
       "Can't complain. What's up with you?",
+    ])
+  // Bare "why" / "why not" follow-up — nudge for context like a friend would.
+  if (/^(?:why|why\s+not|but\s+why)[!.?\s]*$/.test(t))
+    return pick([
+      "Fair question — give me a little more context and I'll give you the real answer.",
+      "Why what, exactly? Catch me up and I'll explain properly.",
+    ])
+  // Short acknowledgments / reactions.
+  if (/^(?:ok(?:ay)?|kk?|cool|nice|great|awesome|lol|lmao|haha+|hmm+|oh+|i\s+see|got\s+it|alright|bet)[!.?\s]*$/.test(t))
+    return pick([
+      "Cool — what's next?",
+      "Alright, what else you got?",
+      "Glad we're on the same page. Anything else on your mind?",
     ])
   // Thanks.
   if (/^(?:thanks?|thx|ty|appreciated?|cheers)\b[!.?\s]*$/.test(t))
