@@ -739,7 +739,6 @@ function ChatBubble({ role, content, pending, images }: {
   content: string
   images?: string[]
   pending?: boolean
-  images?: string[]
 }) {
   if (role === 'user') {
     return (
