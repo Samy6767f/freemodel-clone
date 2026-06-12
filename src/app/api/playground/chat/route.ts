@@ -16,6 +16,7 @@ import { logEvent } from '@/lib/telemetry'
 import { checkTierRateLimit, logRateLimit, TIER_LIMITS, withRateLimitHeaders } from '@/lib/rate-limit-tier'
 import { resolveConversation, loadHistory, saveTurn, mergeWithHistory } from '@/lib/conversations'
 import type { ChatMessage } from '@/lib/providers'
+import { withCodeExecution } from '@/lib/codeExec'
 
 const VALID_WORKFLOWS: Workflow[] = [
   'trivial','chat','short_code','big_code','research','deep_reasoning',
@@ -141,7 +142,11 @@ export async function POST(req: NextRequest) {
     const { searchAugmentMessages } = await import('@/lib/toolRunner')
     const augmented = await searchAugmentMessages(finalMessages, decision.workflow)
     const messagesForCouncil = augmented.messages
-    const { stream: textStream, team } = await runCouncil(messagesForCouncil, decision)
+    const { stream: rawStream, team } = await runCouncil(messagesForCouncil, decision)
+    const lastUserText = [...incoming].reverse().find((m) => m.role === 'user')?.content ?? ''
+    // Wire code execution: if the user asked to "run"/"execute" code, Piston
+    // runs the extracted block and appends a real Output: section.
+    const textStream = withCodeExecution(rawStream, lastUserText, decision.workflow)
 
     const encoder = new TextEncoder()
     const requestId = `pg-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`
