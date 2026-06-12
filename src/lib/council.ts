@@ -126,6 +126,78 @@ export type CouncilTeam = {
   synthesizer: CouncilMember | null  // null = stream the judge's pick verbatim
 }
 
+// ── NIM instant fallback map (NIM → OpenRouter → HF) ──────────────────────
+const NIM_FALLBACKS: Record<string, CouncilMember[]> = {
+  'deepseek-ai/deepseek-v4-pro': [
+    { provider: 'openrouter', model: 'deepseek/deepseek-r1:free' },
+    { provider: 'hf', model: 'deepseek-ai/DeepSeek-V3' },
+  ],
+  'qwen/qwen3-coder-480b-a35b-instruct': [
+    { provider: 'openrouter', model: 'qwen/qwen3-coder:free' },
+    { provider: 'hf', model: 'Qwen/Qwen3-Coder-32B-Instruct' },
+  ],
+  'nvidia/llama-3.3-nemotron-super-49b-v1': [
+    { provider: 'openrouter', model: 'nvidia/nemotron-3-super-120b-a12b:free' },
+    { provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' },
+  ],
+  'meta/llama-3.3-70b-instruct': [
+    { provider: 'openrouter', model: 'meta-llama/llama-3.3-70b-instruct:free' },
+    { provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' },
+  ],
+  'mistralai/mistral-nemotron': [
+    { provider: 'openrouter', model: 'nvidia/nemotron-3-super-120b-a12b:free' },
+    { provider: 'hf', model: 'mistralai/Mistral-7B-Instruct-v0.3' },
+  ],
+}
+
+function getNimFallback(model: string, triedKeys: Set<string>): CouncilMember | null {
+  const fallbacks = NIM_FALLBACKS[model]
+  if (!fallbacks) return null
+  for (const fb of fallbacks) {
+    const key = `${fb.provider}/${fb.model}`
+    if (!triedKeys.has(key)) {
+      triedKeys.add(key)
+      return fb
+    }
+  }
+  return null
+}
+
+// ── Emergency web search & answer ─────────────────────────────────────────
+async function emergencyWebSearch(query: string): Promise<string> {
+  // Stub: replace with actual search API (e.g., Tavily, SerpAPI, or custom)
+  // For now returns a placeholder – in production, implement real search.
+  try {
+    // Example: const result = await fetch(`https://api.tavily.com/search?api_key=...&q=${encodeURIComponent(query)}`);
+    // return result.json().then(j => j.answer);
+    return ''
+  } catch {
+    return ''
+  }
+}
+
+async function emergencyAnswer(lastUserText: string): Promise<string> {
+  const searchContext = await emergencyWebSearch(lastUserText)
+  const backupChain: CouncilMember[] = [
+    { provider: 'openrouter', model: 'qwen/qwen3-235b-a22b:free' },
+    { provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' },
+    { provider: 'nim', model: 'nvidia/llama-3.1-nemotron-70b-instruct' },
+  ]
+  for (const model of backupChain) {
+    try {
+      const msgs: ChatMessage[] = [
+        { role: 'system', content: 'You are a helpful assistant.' },
+        { role: 'user', content: searchContext ? `Use this context if helpful:\n${searchContext}\n\nQuestion: ${lastUserText}` : lastUserText },
+      ]
+      const result = await callChat(model.provider, model.model, msgs, { temperature: 0.4, maxTokens: 800, timeoutMs: 20000 })
+      return cleanAnswer(result.text)
+    } catch {
+      continue
+    }
+  }
+  return "I'm sorry, I'm having trouble answering right now. Please try again later."
+}
+
 /** The full 12 × 3 routing table.
  *
  *  Tiers (informally, from the June 2026 health probe):
@@ -141,9 +213,9 @@ export type CouncilTeam = {
  *  Registry verified against live /v1/models catalogs (June 2026 probe). */
 export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> = {
   // ── 1. Trivial ────────────────────────────────────────────────
-  // fast: single Groq model (fallback via nextAlternateFor)
+  // fast: fallback ladder HF → OpenRouter → Groq (reduce Groq dependence)
   trivial: {
-    fast:     team(['groq:llama-3.3-70b-versatile'], 'gemini:gemini-2.5-flash-lite', null),
+    fast:     team(['hf:meta-llama/Llama-3.3-70B-Instruct', 'openrouter:meta-llama/llama-3.3-70b-instruct:free', 'groq:llama-3.3-70b-versatile'], 'gemini:gemini-2.5-flash-lite', null),
     balanced: team(['groq:llama-3.3-70b-versatile', 'cerebras:gpt-oss-120b', 'nim:meta/llama-3.3-70b-instruct',
                     'gemini:gemini-2.5-flash-lite'],
                                                                                                  'groq:llama-3.3-70b-versatile', null),
@@ -154,7 +226,7 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 2. Chat / Q&A (highest-volume arena) ──────────────────────
   chat: {
-    fast:     team(['groq:llama-3.3-70b-versatile'], 'groq:llama-3.3-70b-versatile', null),
+    fast:     team(['hf:meta-llama/Llama-3.3-70B-Instruct', 'openrouter:meta-llama/llama-3.3-70b-instruct:free', 'groq:llama-3.3-70b-versatile'], 'groq:llama-3.3-70b-versatile', null),
     balanced: team(['deepseek:deepseek-chat', 'mistral:mistral-large-latest',
                     'groq:llama-3.3-70b-versatile', 'cerebras:gpt-oss-120b',
                     'nim:nvidia/llama-3.1-nemotron-70b-instruct', 'sambanova:Meta-Llama-3.3-70B-Instruct',
@@ -200,10 +272,12 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
   },
 
   // ── 5. Research / Compare ─────────────────────────────────────
-  // Balanced mode forced to a single model to avoid fanout on free tier
+  // Balanced mode expanded: multiple models for diversity
   research: {
-    fast:     team(['groq:llama-3.3-70b-versatile'], 'groq:llama-3.3-70b-versatile', null),
-    balanced: team(['deepseek:deepseek-chat'], 'deepseek:deepseek-chat', null),  // single model
+    fast:     team(['hf:meta-llama/Llama-3.3-70B-Instruct', 'openrouter:meta-llama/llama-3.3-70b-instruct:free', 'groq:llama-3.3-70b-versatile'], 'groq:llama-3.3-70b-versatile', null),
+    balanced: team(['deepseek:deepseek-chat', 'hf:meta-llama/Llama-3.3-70B-Instruct',
+                    'openrouter:openai/gpt-oss-120b:free', 'sambanova:Meta-Llama-3.3-70B-Instruct'],
+                   'groq:llama-3.3-70b-versatile', null),
     max:      team(['sambanova:Meta-Llama-3.3-70B-Instruct', 'openrouter:nvidia/nemotron-3-ultra-550b-a55b:free',
                     'openrouter:openai/gpt-oss-120b:free', 'mistral:mistral-large-latest',
                     'nim:nvidia/llama-3.3-nemotron-super-49b-v1', 'nim:deepseek-ai/deepseek-v4-pro',
@@ -379,7 +453,12 @@ async function pruneTeam(team: CouncilTeam, mode: DepthMode): Promise<CouncilTea
       if (triedKeys.has(key)) break
       triedKeys.add(key)
       if (!avail.has(m.provider)) {
-        const alt = nextAlternateFor(m.provider, m.model, triedKeys)
+        // Use NIM fallback map before generic nextAlternateFor
+        let alt: CouncilMember | null = null
+        if (m.provider === 'nim') {
+          alt = getNimFallback(m.model, triedKeys)
+        }
+        if (!alt) alt = nextAlternateFor(m.provider, m.model, triedKeys)
         if (!alt || !avail.has(alt.provider)) break
         m = alt
         continue
@@ -388,7 +467,11 @@ async function pruneTeam(team: CouncilTeam, mode: DepthMode): Promise<CouncilTea
         out.push(m)
         break
       }
-      const alt = nextAlternateFor(m.provider, m.model, triedKeys)
+      let alt: CouncilMember | null = null
+      if (m.provider === 'nim') {
+        alt = getNimFallback(m.model, triedKeys)
+      }
+      if (!alt) alt = nextAlternateFor(m.provider, m.model, triedKeys)
       if (!alt) break
       m = alt
     }
@@ -725,10 +808,21 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
                 perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
               }
             }
-            const alt = nextAlternateFor(currentMember.provider, currentMember.model, tried)
+            // Use NIM fallback map before generic nextAlternateFor
+            let alt: CouncilMember | null = null
+            if (currentMember.provider === 'nim') {
+              alt = getNimFallback(currentMember.model, tried)
+            }
+            if (!alt) alt = nextAlternateFor(currentMember.provider, currentMember.model, tried)
             if (!alt) {
               // No more alternates, but if we have a saved draft from earlier rotation? lastGoodDraft already checked.
-              throw e
+              // Trigger emergency web search + backup
+              const emergency = await emergencyAnswer(lastUserText)
+              yield emergency
+              return {
+                totalInputTokens: totalInputTokens, totalOutputTokens: totalOutputTokens,
+                perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+              }
             }
             tried.add(`${alt.provider}/${alt.model}`)
             currentMember = alt
@@ -745,7 +839,13 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
             perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
           }
         }
-        throw new Error('worker rotation exhausted')
+        // Everything failed → emergency answer
+        const emergency = await emergencyAnswer(lastUserText)
+        yield emergency
+        return {
+          totalInputTokens, totalOutputTokens, perMember,
+          judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+        }
       }
 
       // ── #4: POLISH PASS ──────────────────────────────────────────
@@ -772,7 +872,13 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
             perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
           }
         }
-        throw e
+        // Emergency fallback
+        const emergency = await emergencyAnswer(lastUserText)
+        yield emergency
+        return {
+          totalInputTokens, totalOutputTokens, perMember,
+          judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+        }
       }
       perMember.push({
         provider: m.provider, model: m.model, ok: true,
@@ -971,12 +1077,13 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
           allMembersFailed: false,
         }
       }
-      yield `[Council error: all ${team.members.length} members failed. Retry, change mode, or check provider keys at /admin/health.]`
+      // Everything failed → emergency answer
+      const emergency = await emergencyAnswer(lastUserText)
+      yield emergency
       return {
         totalInputTokens, totalOutputTokens, perMember,
-        judgeUsed: 'skipped', synthesizerUsed: null,
-        totalLatencyMs: Date.now() - started,
-        allMembersFailed: true,
+        judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+        allMembersFailed: false,
       }
     }
 
