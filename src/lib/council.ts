@@ -141,23 +141,9 @@ export type CouncilTeam = {
  *  Registry verified against live /v1/models catalogs (June 2026 probe). */
 export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> = {
   // ── 1. Trivial ────────────────────────────────────────────────
-  // We deliberately *don't* use llama-3.1-8b-instant here even though it's
-  // perfect for one-line greetings — it shares the 6k-TPM-per-minute pool
-  // with the router, and CLI/SDK callers that send big system prompts (Claude
-  // Code is the worst offender) blow the TPM budget on the *router* call,
-  // leaving the trivial council with nothing. llama-3.3-70b-versatile has a
-  // much higher TPM ceiling on the same key.
-  // Strategy: maximize provider DIVERSITY in every chain. The circuit
-  // breaker rotates between members on 429/timeout, so longer chains across
-  // more providers = fewer user-visible failures. Order roughly: fast/
-  // reliable first, exotic/large/slow last. Eleven providers are in rotation:
-  // groq, cerebras, nim, openrouter, gemini, mistral, sambanova, zai, ai21,
-  // hf, cohere(judge-only).
-
-  // ── 1. Trivial / Greeting ─────────────────────────────────────
+  // fast: single Groq model (fallback via nextAlternateFor)
   trivial: {
-    fast:     team(['groq:llama-3.3-70b-versatile', 'cerebras:gpt-oss-120b', 'nim:meta/llama-3.3-70b-instruct'],
-                                                                                                 'gemini:gemini-2.5-flash-lite', null),
+    fast:     team(['groq:llama-3.3-70b-versatile'], 'gemini:gemini-2.5-flash-lite', null),
     balanced: team(['groq:llama-3.3-70b-versatile', 'cerebras:gpt-oss-120b', 'nim:meta/llama-3.3-70b-instruct',
                     'gemini:gemini-2.5-flash-lite'],
                                                                                                  'groq:llama-3.3-70b-versatile', null),
@@ -168,10 +154,7 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 2. Chat / Q&A (highest-volume arena) ──────────────────────
   chat: {
-    fast:     team(['groq:llama-3.3-70b-versatile', 'cerebras:gpt-oss-120b',
-                    'nim:meta/llama-3.3-70b-instruct', 'nim:nvidia/llama-3.1-nemotron-70b-instruct',
-                    'xai:grok-3-mini'],
-                                                                                                 'groq:llama-3.3-70b-versatile', null),
+    fast:     team(['groq:llama-3.3-70b-versatile'], 'groq:llama-3.3-70b-versatile', null),
     balanced: team(['deepseek:deepseek-chat', 'mistral:mistral-large-latest',
                     'groq:llama-3.3-70b-versatile', 'cerebras:gpt-oss-120b',
                     'nim:nvidia/llama-3.1-nemotron-70b-instruct', 'sambanova:Meta-Llama-3.3-70B-Instruct',
@@ -188,9 +171,7 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 3. Short Code ─────────────────────────────────────────────
   short_code: {
-    fast:     team(['mistral:codestral-latest', 'nim:qwen/qwen3-coder-480b-a35b-instruct',
-                    'openrouter:qwen/qwen3-coder:free', 'groq:qwen/qwen3-32b'],
-                                                                                                 'groq:llama-3.3-70b-versatile', null),
+    fast:     team(['mistral:codestral-latest'], 'groq:llama-3.3-70b-versatile', null),
     balanced: team(['mistral:codestral-latest', 'nim:qwen/qwen3-coder-480b-a35b-instruct',
                     'openrouter:qwen/qwen3-coder:free', 'groq:qwen/qwen3-32b', 'cerebras:gpt-oss-120b',
                     'sambanova:Qwen2.5-Coder-32B-Instruct'],
@@ -204,9 +185,7 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 4. Big Code ───────────────────────────────────────────────
   big_code: {
-    fast:     team(['mistral:codestral-latest', 'nim:qwen/qwen3-coder-480b-a35b-instruct',
-                    'openrouter:qwen/qwen3-coder:free'],
-                                                                                                 'groq:llama-3.3-70b-versatile', null),
+    fast:     team(['mistral:codestral-latest'], 'groq:llama-3.3-70b-versatile', null),
     balanced: team(['mistral:codestral-latest', 'nim:qwen/qwen3-coder-480b-a35b-instruct',
                     'nim:deepseek-ai/deepseek-v4-pro', 'openrouter:qwen/qwen3-coder:free',
                     'sambanova:Qwen2.5-Coder-32B-Instruct', 'cerebras:gpt-oss-120b'],
@@ -221,14 +200,10 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
   },
 
   // ── 5. Research / Compare ─────────────────────────────────────
+  // Balanced mode forced to a single model to avoid fanout on free tier
   research: {
-    fast:     team(['groq:llama-3.3-70b-versatile', 'cerebras:gpt-oss-120b',
-                    'nim:nvidia/llama-3.1-nemotron-70b-instruct', 'sambanova:Meta-Llama-3.3-70B-Instruct'],
-                                                                                                 'groq:llama-3.3-70b-versatile', null),
-    balanced: team(['deepseek:deepseek-chat', 'mistral:mistral-large-latest',
-                    'nim:nvidia/llama-3.1-nemotron-70b-instruct', 'openrouter:nvidia/nemotron-3-super-120b-a12b:free',
-                    'sambanova:Meta-Llama-3.3-70B-Instruct', 'cerebras:gpt-oss-120b'],
-                                                                                                 'deepseek:deepseek-chat', 'mistral:mistral-large-latest'),
+    fast:     team(['groq:llama-3.3-70b-versatile'], 'groq:llama-3.3-70b-versatile', null),
+    balanced: team(['deepseek:deepseek-chat'], 'deepseek:deepseek-chat', null),  // single model
     max:      team(['sambanova:Meta-Llama-3.3-70B-Instruct', 'openrouter:nvidia/nemotron-3-ultra-550b-a55b:free',
                     'openrouter:openai/gpt-oss-120b:free', 'mistral:mistral-large-latest',
                     'nim:nvidia/llama-3.3-nemotron-super-49b-v1', 'nim:deepseek-ai/deepseek-v4-pro',
@@ -239,9 +214,7 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 6. Deep Reasoning ─────────────────────────────────────────
   deep_reasoning: {
-    fast:     team(['openrouter:nvidia/nemotron-3-super-120b-a12b:free', 'nim:nvidia/llama-3.3-nemotron-super-49b-v1',
-                    'sambanova:DeepSeek-R1', 'openrouter:deepseek/deepseek-r1:free'],
-                                                                                                 'groq:llama-3.3-70b-versatile', null),
+    fast:     team(['openrouter:nvidia/nemotron-3-super-120b-a12b:free'], 'groq:llama-3.3-70b-versatile', null),
     balanced: team(['openrouter:nvidia/nemotron-3-ultra-550b-a55b:free', 'nim:nvidia/llama-3.3-nemotron-super-49b-v1',
                     'openrouter:openai/gpt-oss-120b:free', 'sambanova:DeepSeek-R1',
                     'openrouter:deepseek/deepseek-r1:free', 'nim:deepseek-ai/deepseek-r1'],
@@ -257,9 +230,7 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 7. Math / Proofs ──────────────────────────────────────────
   math: {
-    fast:     team(['openrouter:nvidia/nemotron-3-super-120b-a12b:free', 'nim:nvidia/llama-3.3-nemotron-super-49b-v1',
-                    'sambanova:DeepSeek-R1', 'openrouter:deepseek/deepseek-r1:free'],
-                                                                                                 'groq:llama-3.3-70b-versatile', null),
+    fast:     team(['openrouter:nvidia/nemotron-3-super-120b-a12b:free'], 'groq:llama-3.3-70b-versatile', null),
     balanced: team(['openrouter:nvidia/nemotron-3-ultra-550b-a55b:free', 'openrouter:openai/gpt-oss-120b:free',
                     'nim:nvidia/llama-3.3-nemotron-super-49b-v1', 'sambanova:DeepSeek-R1',
                     'nim:deepseek-ai/deepseek-r1', 'openrouter:qwen/qwq-32b:free'],
@@ -274,9 +245,7 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 8. Creative ───────────────────────────────────────────────
   creative: {
-    fast:     team(['mistral:mistral-large-latest', 'nim:minimaxai/minimax-m2.7',
-                    'openrouter:moonshotai/kimi-k2.6:free', 'cerebras:gpt-oss-120b'],
-                                                                                                 'groq:llama-3.3-70b-versatile', null),
+    fast:     team(['mistral:mistral-large-latest'], 'groq:llama-3.3-70b-versatile', null),
     balanced: team(['deepseek:deepseek-chat', 'mistral:mistral-large-latest',
                     'nim:minimaxai/minimax-m2.7', 'openrouter:moonshotai/kimi-k2.6:free',
                     'nim:nvidia/llama-3.3-nemotron-super-49b-v1', 'cerebras:gpt-oss-120b'],
@@ -290,9 +259,7 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 9. Long Context ───────────────────────────────────────────
   long_context: {
-    fast:     team(['gemini:gemini-2.5-flash', 'ai21:jamba-large-1.7-2025-07',
-                    'openrouter:qwen/qwen3-next-80b-a3b-instruct:free'],
-                                                                                                 'gemini:gemini-2.5-flash-lite', null),
+    fast:     team(['gemini:gemini-2.5-flash'], 'gemini:gemini-2.5-flash-lite', null),
     balanced: team(['gemini:gemini-2.5-flash', 'ai21:jamba-large-1.7-2025-07',
                     'openrouter:qwen/qwen3-next-80b-a3b-instruct:free', 'nim:qwen/qwen3.5-122b-a10b',
                     'gemini:gemini-2.5-pro'],
@@ -305,25 +272,14 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 10. Vision / OCR ──────────────────────────────────────────
   vision: {
-    fast:     team(['gemini:gemini-2.5-flash', 'nim:nvidia/nemotron-nano-12b-v2-vl',
-                    'openrouter:google/gemma-4-31b-it:free', 'sambanova:Llama-3.2-11B-Vision-Instruct'],
-                                                                                                 'gemini:gemini-2.5-flash-lite', null),
-    balanced: team(['gemini:gemini-2.5-flash', 'nim:nvidia/nemotron-nano-12b-v2-vl',
-                    'openrouter:google/gemma-4-31b-it:free', 'sambanova:Llama-3.2-90B-Vision-Instruct',
-                    'mistral:pixtral-large-latest', 'nim:meta/llama-4-maverick-17b-128e-instruct'],
-                                                                                                 'gemini:gemini-2.5-flash-lite', null),
-    max:      team(['gemini:gemini-2.5-pro', 'gemini:gemini-2.5-flash',
-                    'nim:meta/llama-4-maverick-17b-128e-instruct', 'nim:nvidia/nemotron-nano-12b-v2-vl',
-                    'mistral:pixtral-large-latest', 'sambanova:Llama-3.2-90B-Vision-Instruct',
-                    'openrouter:google/gemma-4-31b-it:free', 'openrouter:meta-llama/llama-4-scout:free'],
-                                                                                                 'gemini:gemini-2.5-flash-lite', null),
+    fast:     team(['gemini:gemini-2.5-flash'], 'gemini:gemini-2.5-flash-lite', null),
+    balanced: team(['gemini:gemini-2.5-flash'], 'gemini:gemini-2.5-flash-lite', null),
+    max:      team(['gemini:gemini-2.5-pro'], 'gemini:gemini-2.5-flash-lite', null),
   },
 
   // ── 11. Translation / Multilingual ────────────────────────────
   translation: {
-    fast:     team(['mistral:mistral-large-latest', 'groq:llama-3.3-70b-versatile',
-                    'nim:qwen/qwen3.5-122b-a10b', 'gemini:gemini-2.5-flash'],
-                                                                                                 'groq:llama-3.3-70b-versatile', null),
+    fast:     team(['mistral:mistral-large-latest'], 'groq:llama-3.3-70b-versatile', null),
     balanced: team(['mistral:mistral-large-latest', 'groq:llama-3.3-70b-versatile',
                     'nim:qwen/qwen3.5-122b-a10b', 'gemini:gemini-2.5-flash',
                     'openrouter:meta-llama/llama-3.3-70b-instruct:free', 'sambanova:Meta-Llama-3.3-70B-Instruct'],
@@ -336,9 +292,7 @@ export const COUNCIL_REGISTRY: Record<Workflow, Record<DepthMode, CouncilTeam>> 
 
   // ── 12. Function / Tool Calling ───────────────────────────────
   tool_call: {
-    fast:     team(['nim:mistralai/mistral-nemotron', 'groq:llama-3.3-70b-versatile',
-                    'cerebras:gpt-oss-120b', 'mistral:mistral-large-latest'],
-                                                                                                 'groq:llama-3.3-70b-versatile', null),
+    fast:     team(['nim:mistralai/mistral-nemotron'], 'groq:llama-3.3-70b-versatile', null),
     balanced: team(['nim:mistralai/mistral-nemotron', 'groq:llama-3.3-70b-versatile',
                     'cerebras:gpt-oss-120b', 'openrouter:nousresearch/hermes-3-llama-3.1-405b:free',
                     'mistral:mistral-large-latest', 'sambanova:Meta-Llama-3.3-70B-Instruct'],
@@ -526,6 +480,64 @@ function sanitizeMessages(msgs: ChatMessage[]): { role: 'system' | 'user' | 'ass
 /** Keywords that indicate the user wants an image generated. */
 const IMAGE_GEN_RE = /\b(?:generate|draw|create|make|render|paint|sketch|show\s+me|produce)\s+(?:an?\s+)?(?:image|picture|photo|illustration|drawing|artwork|painting|sketch|portrait|wallpaper|logo|icon|banner)\b|\b(?:image|picture|photo|illustration)\s+of\b/i
 
+/** Run a list of async tasks with limited concurrency, but stop early once
+ *  we have collected `needed` successful results. Returns the settled results
+ *  for all tasks that either succeeded or failed (but the array length may
+ *  be less than tasks.length if we stopped early). */
+async function firstNSuccessful<T>(
+  tasks: (() => Promise<T>)[],
+  needed: number,
+  concurrency: number
+): Promise<{ status: 'fulfilled'; value: T }[]> {
+  if (needed <= 0) return []
+  const results: { status: 'fulfilled'; value: T }[] = []
+  let index = 0
+  let done = false
+  const runners: Promise<void>[] = []
+
+  const runNext = async () => {
+    while (!done && index < tasks.length) {
+      const i = index++
+      try {
+        const value = await tasks[i]()
+        if (!done) {
+          results.push({ status: 'fulfilled', value })
+          if (results.length >= needed) {
+            done = true
+            return
+          }
+        }
+      } catch {
+        // ignore failures, continue to next task
+      }
+    }
+  }
+
+  for (let i = 0; i < concurrency; i++) runners.push(runNext())
+  await Promise.all(runners)
+  return results
+}
+
+/** Extract JSON from a string that may be wrapped in markdown fences or have extra text. */
+function extractJson(text: string): string {
+  // Try to find a JSON block inside triple backticks
+  const fenceMatch = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fenceMatch) {
+    const candidate = fenceMatch[1].trim()
+    if ((candidate.startsWith('{') && candidate.endsWith('}')) ||
+        (candidate.startsWith('[') && candidate.endsWith(']'))) {
+      return candidate
+    }
+  }
+  // Otherwise find the first '{' to the last '}'
+  const firstBrace = text.indexOf('{')
+  const lastBrace = text.lastIndexOf('}')
+  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+    return text.slice(firstBrace, lastBrace + 1)
+  }
+  return text
+}
+
 export async function runCouncil(messages: ChatMessage[], decision: RouteDecision): Promise<CouncilResult> {
   const rawTeam = COUNCIL_REGISTRY[decision.workflow][decision.mode]
 
@@ -576,6 +588,9 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
   const team = await pruneTeam(effectiveTeam, decision.mode)
 
+  // Log the final team composition for debugging
+  console.log(`Council team (${decision.workflow}/${decision.mode}):`, team.members.map(m => `${m.provider}:${m.model}`).join(', '))
+
   // ── Vision workflow: pass multimodal messages through as-is ──
   // sanitizeMessages() drops image_url array content. For vision we must
   // preserve the original array-form messages so the vision model sees the image.
@@ -590,7 +605,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
         const gen = streamChat(m.provider, m.model, messagesWithImage, {
           temperature: 0.4,
           maxTokens: maxTokensFor(decision.workflow, decision.mode),
-          timeoutMs: timeoutForProvider(m.provider, decision.mode, decision.workflow),
+          timeoutMs: (m.provider === 'nim' ? 10000 : timeoutForProvider(m.provider, decision.mode, decision.workflow)),
         })
         let res: IteratorResult<string, { inputTokens: number; outputTokens: number }>
         while (!(res = await gen.next()).done) {
@@ -619,6 +634,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     const perMember: CouncilStats['perMember'] = []
     let totalInputTokens = 0
     let totalOutputTokens = 0
+    let lastGoodDraft: { text: string; provider: ProviderId; model: string; inputTokens: number; outputTokens: number } | null = null
 
     // ── SINGLE-SHOT PATH (#1: kill the council for most prompts) ──
     // Used for fast mode AND for balanced mode in arenas where diversity
@@ -654,15 +670,17 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
           const gen = streamChat(currentMember.provider, currentMember.model, workerMsgs, {
             temperature: 0.4,
             maxTokens: workerMax,
-            timeoutMs: timeoutForProvider(currentMember.provider, decision.mode, decision.workflow),
+            timeoutMs: (currentMember.provider === 'nim' ? 10000 : timeoutForProvider(currentMember.provider, decision.mode, decision.workflow)),
           })
           let tokensOut = 0
           let preambleBuf = ''
           let preambleFlushed = false
           const PREAMBLE_WINDOW = 400
           let res: IteratorResult<string, { inputTokens: number; outputTokens: number }>
+          let anyYielded = false
           try {
             while (!(res = await gen.next()).done) {
+              anyYielded = true
               tokensOut += res.value.length
               if (!preambleFlushed) {
                 preambleBuf += res.value
@@ -685,21 +703,46 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
               perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
             }
           } catch (e: any) {
-            // Only rotate if we never yielded anything user-visible.
+            // Record failure
             perMember.push({
               provider: currentMember.provider, model: currentMember.model, ok: false,
               latencyMs: Date.now() - started, tokensOut: 0,
               error: (e?.message ?? String(e)).slice(0, 140),
             })
-            if (preambleFlushed) {
-              // Already yielded → can't rotate, surface the error.
+            if (anyYielded) {
+              // Already yielded something - cannot rotate, but we have a partial draft? We'll treat as fallback.
+              // However the generator already yielded, so we can't return a new stream. Just rethrow.
               throw e
             }
+            // If we have a fallback from previous attempts, use it.
+            if (lastGoodDraft) {
+              // Yield the saved draft
+              const text = cleanAnswer(lastGoodDraft.text)
+              const CHUNK = 220
+              for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
+              return {
+                totalInputTokens: lastGoodDraft.inputTokens, totalOutputTokens: lastGoodDraft.outputTokens,
+                perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+              }
+            }
             const alt = nextAlternateFor(currentMember.provider, currentMember.model, tried)
-            if (!alt) throw e
+            if (!alt) {
+              // No more alternates, but if we have a saved draft from earlier rotation? lastGoodDraft already checked.
+              throw e
+            }
             tried.add(`${alt.provider}/${alt.model}`)
             currentMember = alt
             continue retry
+          }
+        }
+        // If we exhausted attempts but never threw, maybe we have a fallback.
+        if (lastGoodDraft) {
+          const text = cleanAnswer(lastGoodDraft.text)
+          const CHUNK = 220
+          for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
+          return {
+            totalInputTokens: lastGoodDraft.inputTokens, totalOutputTokens: lastGoodDraft.outputTokens,
+            perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
           }
         }
         throw new Error('worker rotation exhausted')
@@ -711,17 +754,40 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
       //    "rewrite this into the final answer — strip preamble, tighten,
       //    fix Markdown, keep substance." This is what makes the output
       //    *feel* premium without paying for a flagship base model.
-      const draftCall = await callChat(m.provider, m.model, workerMsgs, {
-        temperature: 0.6,
-        maxTokens: workerMax,
-        timeoutMs: timeoutForProvider(m.provider, decision.mode, decision.workflow),
-      })
+      let draftCall: CallResult
+      try {
+        draftCall = await callChat(m.provider, m.model, workerMsgs, {
+          temperature: 0.6,
+          maxTokens: workerMax,
+          timeoutMs: (m.provider === 'nim' ? 10000 : timeoutForProvider(m.provider, decision.mode, decision.workflow)),
+        })
+      } catch (e) {
+        // If draft fails, try fallback if we have one
+        if (lastGoodDraft) {
+          const text = cleanAnswer(lastGoodDraft.text)
+          const CHUNK = 220
+          for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
+          return {
+            totalInputTokens: lastGoodDraft.inputTokens, totalOutputTokens: lastGoodDraft.outputTokens,
+            perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+          }
+        }
+        throw e
+      }
       perMember.push({
         provider: m.provider, model: m.model, ok: true,
         latencyMs: draftCall.latencyMs, tokensOut: draftCall.outputTokens,
       })
       totalInputTokens += draftCall.inputTokens
       totalOutputTokens += draftCall.outputTokens
+      // Save this draft as a fallback in case polish fails
+      lastGoodDraft = {
+        text: draftCall.text,
+        provider: m.provider,
+        model: m.model,
+        inputTokens: draftCall.inputTokens,
+        outputTokens: draftCall.outputTokens,
+      }
 
       const polisher = team.synthesizer!
       const { prose: draftProse, fences: draftFences } = extractCardFences(cleanAnswer(draftCall.text))
@@ -737,7 +803,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
       const polishGen = streamChat(polisher.provider, polisher.model, polishPrompt, {
         temperature: 0.15,
         maxTokens: maxTokensFor(decision.workflow, decision.mode),
-        timeoutMs: 60_000,
+        timeoutMs: (polisher.provider === 'nim' ? 10000 : 60_000),
       })
       let polishOut = 0
       // Same preamble-strip dance for the polish stream — sometimes the
@@ -746,9 +812,8 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
       let pFlushed = false
       // Polish-pass fallback: if the polisher 429s or otherwise dies before
       // emitting anything, gracefully stream the cleaned draft instead.
-      // Mistral's per-key TPM is tight; without this fallback a single
-      // throttled call would surface as a council error.
       let pRes: IteratorResult<string, { inputTokens: number; outputTokens: number }>
+      let polishFailed = false
       try {
         while (!(pRes = await polishGen.next()).done) {
           polishOut += pRes.value.length
@@ -784,18 +849,13 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
         totalInputTokens += pRes.value.inputTokens
         totalOutputTokens += pRes.value.outputTokens || polishOut
       } catch (e: any) {
+        polishFailed = true
         // Polisher failed mid-stream → fall back to the cleaned worker draft.
-        // We may have already yielded a partial pBuf; yield the remaining
-        // draft minus whatever overlap is plausible. Cheapest approach: if
-        // nothing was flushed yet, yield the full cleaned draft. Otherwise,
-        // append a separator and yield the rest of the draft.
         const cleanedDraft = cleanAnswer(draftCall.text)
         if (!pFlushed) {
-          // Nothing emitted yet — yield the whole draft (fences included). Chunk for streaming.
           const CHUNK = 220
           for (let i = 0; i < cleanedDraft.length; i += CHUNK) yield cleanedDraft.slice(i, i + CHUNK)
         } else if (draftFences.length > 0) {
-          // Prose was already flushed but polisher died — still reattach fences.
           const cardBlock = '\n\n' + draftFences.join('\n\n')
           const CHUNK = 220
           for (let i = 0; i < cardBlock.length; i += CHUNK) yield cardBlock.slice(i, i + CHUNK)
@@ -807,6 +867,10 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
           errorClass: 'capacity',
           errorMsg: `polish fallback: ${e?.message?.slice(0, 120) ?? 'unknown'}`,
         })
+      }
+      // Even if polish failed, we still have a valid response (the draft was streamed)
+      if (polishFailed && !pFlushed && lastGoodDraft) {
+        // In case nothing was streamed (rare), we already handled above.
       }
       return {
         totalInputTokens, totalOutputTokens, perMember,
@@ -823,36 +887,90 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
       ...msg,
       content: typeof msg.content === 'string' ? msg.content : '',
     }))
-    const settled = await Promise.allSettled(
-      team.members.map((m) =>
-        callChat(m.provider, m.model, workerMsgs, {
-          temperature: 0.65,
-          maxTokens: maxTokensFor(decision.workflow, decision.mode),
-          timeoutMs: timeoutForProvider(m.provider, decision.mode, decision.workflow),
-        }),
-      ),
-    )
-    const drafts: { member: CouncilMember; result: CallResult }[] = []
-    settled.forEach((s, i) => {
-      const m = team.members[i]
-      if (s.status === 'fulfilled') {
-        drafts.push({ member: m, result: s.value })
-        perMember.push({
-          provider: m.provider, model: m.model, ok: true,
-          latencyMs: s.value.latencyMs, tokensOut: s.value.outputTokens,
-        })
-        totalInputTokens += s.value.inputTokens
-        totalOutputTokens += s.value.outputTokens
-      } else {
-        perMember.push({
-          provider: m.provider, model: m.model, ok: false,
-          latencyMs: timeoutForProvider(m.provider, decision.mode, decision.workflow), tokensOut: 0,
-          error: (s.reason instanceof Error ? s.reason.message : String(s.reason)).slice(0, 140),
-        })
-      }
+    // Determine how many successful drafts we need (3 for max, 2 for balanced)
+    const neededSuccesses = decision.mode === 'max' ? 3 : 2
+    const tasks = team.members.map((m) => async () => {
+      const timeout = (m.provider === 'nim' ? 10000 : timeoutForProvider(m.provider, decision.mode, decision.workflow))
+      return callChat(m.provider, m.model, workerMsgs, {
+        temperature: 0.65,
+        maxTokens: maxTokensFor(decision.workflow, decision.mode),
+        timeoutMs: timeout,
+      })
     })
+    const successfulWithIndices = await (async () => {
+      if (neededSuccesses <= 0) return []
+      const results: { index: number; value: CallResult }[] = []
+      let nextIndex = 0
+      let done = false
+      const runners: Promise<void>[] = []
+
+      const runNext = async () => {
+        while (!done && nextIndex < tasks.length) {
+          const i = nextIndex++
+          try {
+            const value = await tasks[i]()
+            if (!done) {
+              results.push({ index: i, value })
+              // Save as fallback
+              lastGoodDraft = {
+                text: value.text,
+                provider: team.members[i].provider,
+                model: team.members[i].model,
+                inputTokens: value.inputTokens,
+                outputTokens: value.outputTokens,
+              }
+              if (results.length >= neededSuccesses) {
+                done = true
+                return
+              }
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      for (let i = 0; i < 4; i++) runners.push(runNext())
+      await Promise.all(runners)
+      return results
+    })()
+    const drafts: { member: CouncilMember; result: CallResult }[] = []
+    const perMemberMap: Record<number, { provider: ProviderId; model: string; ok: boolean; latencyMs: number; tokensOut: number; error?: string }> = {}
+    for (const { index, value } of successfulWithIndices) {
+      const m = team.members[index]
+      drafts.push({ member: m, result: value })
+      perMemberMap[index] = {
+        provider: m.provider, model: m.model, ok: true,
+        latencyMs: value.latencyMs, tokensOut: value.outputTokens,
+      }
+      totalInputTokens += value.inputTokens
+      totalOutputTokens += value.outputTokens
+    }
+    // For indices not in successfulWithIndices, they either failed or never started – we can skip or mark as error
+    for (let i = 0; i < team.members.length; i++) {
+      if (!perMemberMap[i]) {
+        perMember.push({
+          provider: team.members[i].provider, model: team.members[i].model, ok: false,
+          latencyMs: timeoutForProvider(team.members[i].provider, decision.mode, decision.workflow), tokensOut: 0,
+          error: 'skipped or failed',
+        })
+      } else {
+        perMember.push(perMemberMap[i])
+      }
+    }
 
     if (drafts.length === 0) {
+      // If no successful drafts but we have a fallback from earlier attempts, use it
+      if (lastGoodDraft) {
+        const text = cleanAnswer(lastGoodDraft.text)
+        const CHUNK = 220
+        for (let i = 0; i < text.length; i += CHUNK) yield text.slice(i, i + CHUNK)
+        return {
+          totalInputTokens: lastGoodDraft.inputTokens, totalOutputTokens: lastGoodDraft.outputTokens,
+          perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+          allMembersFailed: false,
+        }
+      }
       yield `[Council error: all ${team.members.length} members failed. Retry, change mode, or check provider keys at /admin/health.]`
       return {
         totalInputTokens, totalOutputTokens, perMember,
@@ -895,13 +1013,15 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
               .join('\n\n')}`,
           },
         ]
+        const timeout = (j.provider === 'nim' ? 10000 : 12_000)
         const verdict = await callChat(j.provider, j.model, judgePrompt, {
-          temperature: 0, maxTokens: 200, timeoutMs: 12_000,
+          temperature: 0, maxTokens: 200, timeoutMs: timeout,
           extra: supportsJsonMode(j.provider, j.model)
             ? { response_format: { type: 'json_object' } }
             : {},
         })
-        const parsed = JSON.parse(verdict.text)
+        const cleanedJson = extractJson(verdict.text)
+        const parsed = JSON.parse(cleanedJson)
         const ranking: number[] = Array.isArray(parsed.ranking) ? parsed.ranking : []
         const ordered = ranking.map((i) => drafts[i]).filter(Boolean)
         if (ordered.length > 0) topDrafts = ordered.slice(0, Math.min(3, ordered.length))
@@ -953,36 +1073,52 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     const gen = streamChat(s.provider, s.model, synthPrompt, {
       temperature: 0.3,
       maxTokens: maxTokensFor(decision.workflow, decision.mode),
-      timeoutMs: 45_000,
+      timeoutMs: (s.provider === 'nim' ? 10000 : 45_000),
     })
     let res: IteratorResult<string, { inputTokens: number; outputTokens: number }>
     let sBuf = ''
     let sFlushed = false
-    while (!(res = await gen.next()).done) {
-      synthTokensOut += res.value.length
-      if (!sFlushed) {
-        sBuf += res.value
-        if (sBuf.length >= 400 || res.value.includes('\n\n')) {
-          yield cleanAnswer(sBuf)
-          sFlushed = true
+    let synthFailed = false
+    try {
+      while (!(res = await gen.next()).done) {
+        synthTokensOut += res.value.length
+        if (!sFlushed) {
+          sBuf += res.value
+          if (sBuf.length >= 400 || res.value.includes('\n\n')) {
+            yield cleanAnswer(sBuf)
+            sFlushed = true
+          }
+          continue
         }
-        continue
+        yield res.value
       }
-      yield res.value
-    }
-    if (!sFlushed && sBuf) yield cleanAnswer(sBuf)
-    // Re-attach card fences that were stripped before the synth pass.
-    if (synthFences.length > 0) {
-      const cardBlock = '\n\n' + synthFences.join('\n\n')
+      if (!sFlushed && sBuf) yield cleanAnswer(sBuf)
+      // Re-attach card fences that were stripped before the synth pass.
+      if (synthFences.length > 0) {
+        const cardBlock = '\n\n' + synthFences.join('\n\n')
+        const CHUNK = 220
+        for (let i = 0; i < cardBlock.length; i += CHUNK) yield cardBlock.slice(i, i + CHUNK)
+      }
+      totalInputTokens += res.value.inputTokens
+      totalOutputTokens += res.value.outputTokens || synthTokensOut
+    } catch (e: any) {
+      synthFailed = true
+      // If synth fails, fall back to the best draft (topDrafts[0])
+      const fallbackText = cleanAnswer(topDrafts[0].result.text)
       const CHUNK = 220
-      for (let i = 0; i < cardBlock.length; i += CHUNK) yield cardBlock.slice(i, i + CHUNK)
+      for (let i = 0; i < fallbackText.length; i += CHUNK) yield fallbackText.slice(i, i + CHUNK)
+      logEvent({
+        kind: 'workflow_complete',
+        workflow: decision.workflow, mode: decision.mode, ok: true,
+        latencyMs: Date.now() - started, tokensIn: 0, tokensOut: 0,
+        errorClass: 'capacity',
+        errorMsg: `synth fallback: ${e?.message?.slice(0, 120) ?? 'unknown'}`,
+      })
     }
-    totalInputTokens += res.value.inputTokens
-    totalOutputTokens += res.value.outputTokens || synthTokensOut
 
     return {
       totalInputTokens, totalOutputTokens, perMember,
-      judgeUsed, synthesizerUsed: `${s.provider}/${s.model}`,
+      judgeUsed, synthesizerUsed: synthFailed ? null : `${s.provider}/${s.model}`,
       totalLatencyMs: Date.now() - started,
     }
   })()
