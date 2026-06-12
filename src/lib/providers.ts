@@ -90,9 +90,14 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
   },
 }
 
+/** A single part in a multimodal message (OpenAI-compatible format). */
+export type MessageContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } }
+
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant' | 'tool'
-  content: string
+  content: string | MessageContentPart[]
   name?: string
 }
 
