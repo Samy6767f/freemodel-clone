@@ -170,8 +170,19 @@ export async function route(
 ): Promise<RouteDecision> {
   // Cheap quick checks first — saves a router call for obvious cases.
   const lastUser = [...messages].reverse().find((m) => m.role === 'user')
-  const lastUserText = typeof lastUser?.content === 'string' ? lastUser.content : ''
-  const totalChars = messages.reduce((n, m) => n + m.content.length, 0)
+  // Extract text from possibly-multimodal content (OpenAI image_url array format).
+  const lastUserText = Array.isArray(lastUser?.content)
+    ? lastUser.content.filter((p: any) => p?.type === 'text').map((p: any) => p.text ?? '').join(' ')
+    : (typeof lastUser?.content === 'string' ? lastUser.content : '')
+  // Count chars correctly for multimodal messages (don't count image bytes).
+  const totalChars = messages.reduce((n, m) => {
+    if (typeof m.content === 'string') return n + m.content.length
+    if (Array.isArray(m.content)) {
+      return n + m.content.reduce((s: number, p: any) =>
+        s + (typeof p?.text === 'string' ? p.text.length : 0), 0)
+    }
+    return n
+  }, 0)
 
   if (override?.workflow) {
     const mode = override.mode ?? 'balanced'
@@ -202,10 +213,9 @@ export async function route(
   }
 
   // Detect image content in OpenAI multimodal format (array content).
-  // We accept ChatMessage.content as string here, but upstream may have packed
-  // an image-url marker in the text. Cheap check:
-  const hasImage = /\bdata:image\/|\bimage_url\b|\bhttps?:\/\/\S+\.(?:png|jpe?g|webp|gif)\b/i
-    .test(lastUserText)
+  // MUST check the array directly — lastUserText is text-only and won't contain image_url keywords.
+  const hasImage = (Array.isArray(lastUser?.content) && (lastUser.content as any[]).some((p: any) => p?.type === 'image_url'))
+    || /\bdata:image\/|\bimage_url\b|\bhttps?:\/\/\S+\.(?:png|jpe?g|webp|gif)\b/i.test(lastUserText)
   if (hasImage) {
     const mode = override?.mode ?? 'balanced'
     return {
@@ -381,7 +391,9 @@ export async function route(
         rm.model,
         [
           { role: 'system', content: buildSystem(wantRefine) },
-          { role: 'user', content: lastUser?.content?.slice(0, 4000) ?? '' },
+          // Strip image parts — the text-only router model can't process them and throws.
+          // lastUserText already has text extracted from multimodal content.
+          { role: 'user', content: (lastUserText || '[image with no text]').slice(0, 4000) },
         ],
         {
           temperature: 0,
