@@ -501,6 +501,15 @@ async function pruneTeam(team: CouncilTeam, mode: DepthMode): Promise<CouncilTea
 /** Music-theory keywords — route these to the Nemotron music model in creative arena. */
 const MUSIC_RE = /\b(?:fugue|harmony|harmoni|chord|scale|cadence|counterpoint|melody|melodic|motif|voice\s+leading|bass\s+line|figured\s+bass|tonic|dominant|subdominant|modulation|transposition|tempo|rhythm|meter|time\s+signature|clef|staff|measure|bar|note|quarter\s+note|half\s+note|whole\s+note|eighth\s+note|arpeggio|soprano|alto|tenor|bass\s+voice|baroque|classical\s+music|jazz\s+chord|pentatonic|diatonic|chromatic|atonal|interval|tritone|diminished|augmented)\b/i
 
+// Helper to convert union content to plain string
+function sanitizeMessages(msgs: ChatMessage[]): { role: string; content: string; name?: string }[] {
+  return msgs.map((m) => ({
+    role: m.role,
+    content: typeof m.content === 'string' ? m.content : '',
+    name: m.name,
+  }))
+}
+
 export async function runCouncil(messages: ChatMessage[], decision: RouteDecision): Promise<CouncilResult> {
   const rawTeam = COUNCIL_REGISTRY[decision.workflow][decision.mode]
 
@@ -523,6 +532,9 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
   const team = await pruneTeam(effectiveTeam, decision.mode)
 
+  // Sanitize messages once to ensure content is always a string
+  const safeMessages = sanitizeMessages(messages)
+
   const stream = (async function* (): AsyncGenerator<string, CouncilStats, void> {
     const started = Date.now()
     const perMember: CouncilStats['perMember'] = []
@@ -536,8 +548,8 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     // voice instead of being averaged into mush by a judge+synth.
     if (!shouldFanOut(decision.workflow, decision.mode) && team.members.length >= 1) {
       const m = team.members[0]
-      // FIX: Ensure worker messages have string content
-      const rawWorkerMsgs = withPersona(messages, decision.workflow, 'worker')
+      // FIX: Ensure worker messages have string content – use sanitized messages
+      const rawWorkerMsgs = withPersona(safeMessages, decision.workflow, 'worker')
       const workerMsgs = rawWorkerMsgs.map((msg: any) => ({
         ...msg,
         content: typeof msg.content === 'string' ? msg.content : '',
@@ -634,7 +646,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
       const polisher = team.synthesizer!
       const { prose: draftProse, fences: draftFences } = extractCardFences(cleanAnswer(draftCall.text))
-      const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+      const lastUserMsg = [...safeMessages].reverse().find((m) => m.role === 'user')?.content ?? ''
       const lastUser = typeof lastUserMsg === 'string' ? lastUserMsg : ''
       const polishPrompt: ChatMessage[] = [
         { role: 'system', content: buildSystem(decision.workflow, 'polish') },
@@ -726,8 +738,8 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
     // ── COUNCIL PATH: only research / big_code / deep_reasoning / math /
     //    explicit max — places where diversity genuinely helps. ────────
-    // FIX: Ensure worker messages have string content
-    const rawWorkerMsgs = withPersona(messages, decision.workflow, 'worker')
+    // FIX: Ensure worker messages have string content – use sanitized messages
+    const rawWorkerMsgs = withPersona(safeMessages, decision.workflow, 'worker')
     const workerMsgs = rawWorkerMsgs.map((msg: any) => ({
       ...msg,
       content: typeof msg.content === 'string' ? msg.content : '',
@@ -777,7 +789,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
     if (team.judge === 'cohere_rerank' && env.cohereApiKey && drafts.length > 1) {
       try {
-        const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+        const lastUserRaw = [...safeMessages].reverse().find((m) => m.role === 'user')?.content ?? ''
         const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : ''
         const ranks = await cohereRerank(lastUser, drafts.map((d) => cleanAnswer(d.result.text)), Math.min(3, drafts.length))
         topDrafts = ranks.map((r) => drafts[r.index]).filter(Boolean)
@@ -789,7 +801,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     if (judgeUsed === 'none' && team.judge !== 'cohere_rerank' && drafts.length > 1) {
       try {
         const j = team.judge
-        const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+        const lastUserRaw = [...safeMessages].reverse().find((m) => m.role === 'user')?.content ?? ''
         const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : ''
         const judgePrompt: ChatMessage[] = [
           {
@@ -844,7 +856,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     // model doesn't drop them. Re-attach verbatim after streaming is done.
     const { prose: topProse, fences: synthFences } = extractCardFences(cleanAnswer(topDrafts[0].result.text))
     const s = team.synthesizer
-    const lastUserRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+    const lastUserRaw = [...safeMessages].reverse().find((m) => m.role === 'user')?.content ?? ''
     const lastUser = typeof lastUserRaw === 'string' ? lastUserRaw : ''
     const synthPrompt: ChatMessage[] = [
       {
@@ -896,7 +908,7 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     }
   })()
 
-  const lastUserTextRaw = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+  const lastUserTextRaw = [...safeMessages].reverse().find((m) => m.role === 'user')?.content ?? ''
   const lastUserText = typeof lastUserTextRaw === 'string' ? lastUserTextRaw : ''
   return { stream: withCodeExecution(stream, lastUserText, decision.workflow), decisionEcho: { ...decision }, team }
 }
