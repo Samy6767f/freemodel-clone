@@ -536,7 +536,12 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     // voice instead of being averaged into mush by a judge+synth.
     if (!shouldFanOut(decision.workflow, decision.mode) && team.members.length >= 1) {
       const m = team.members[0]
-      const workerMsgs = withPersona(messages, decision.workflow, 'worker') as ChatMessage[]
+      // FIX: Ensure worker messages have string content
+      const rawWorkerMsgs = withPersona(messages, decision.workflow, 'worker')
+      const workerMsgs = rawWorkerMsgs.map((msg: any) => ({
+        ...msg,
+        content: typeof msg.content === 'string' ? msg.content : '',
+      }))
       const wantPolish = decision.mode !== 'fast' && team.synthesizer
       const workerMax = maxTokensFor(decision.workflow, decision.mode)
 
@@ -721,7 +726,12 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
     // ── COUNCIL PATH: only research / big_code / deep_reasoning / math /
     //    explicit max — places where diversity genuinely helps. ────────
-    const workerMsgs = withPersona(messages, decision.workflow, 'worker') as ChatMessage[]
+    // FIX: Ensure worker messages have string content
+    const rawWorkerMsgs = withPersona(messages, decision.workflow, 'worker')
+    const workerMsgs = rawWorkerMsgs.map((msg: any) => ({
+      ...msg,
+      content: typeof msg.content === 'string' ? msg.content : '',
+    }))
     const settled = await Promise.allSettled(
       team.members.map((m) =>
         callChat(m.provider, m.model, workerMsgs, {
