@@ -2,6 +2,7 @@
 
 A self-hosted, Anthropic-compatible API gateway with:
 
+
 - **Email-OTP authentication** for users and admin (no passwords stored)
 - **Anthropic `/v1/messages` proxy** that authenticates user `fm_oa_*` keys, forwards to `api.anthropic.com` with the operator's enterprise key, streams the response back, and deducts cost from the user's balance
 - **NOWPayments crypto billing** (BTC / USDT / TRX / SOL / BNB) — IPN-signed callbacks
