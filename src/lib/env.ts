@@ -106,6 +106,14 @@ export const env = {
   // Secret echoed back by Telegram on every webhook call — set via
   // setWebhook?secret_token=… and verified server-side.
   telegramWebhookSecret: optional('TELEGRAM_WEBHOOK_SECRET'),
+
+  // ── AI Observer (autonomous code improver) ──────────────────────────────
+  // GITHUB_TOKEN : fine-grained PAT with `contents:write` + `metadata:read`
+  // GITHUB_REPO  : "owner/repo" string, e.g. "sam/freemodel-clone"
+  githubToken:        optional('GITHUB_TOKEN'),
+  githubRepo:         optional('GITHUB_REPO'),
+  observerBranch:     optional('OBSERVER_BRANCH', 'main'),
+  observerCycleMs:    intOrDefault('OBSERVER_CYCLE_MS', 36_000_000),   
 } as const
 
 // Quick capability flags so handlers can degrade gracefully if a service isn't
