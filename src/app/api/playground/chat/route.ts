@@ -40,7 +40,12 @@ export async function POST(req: NextRequest) {
       return err(400, 'messages required')
     }
     const incoming: ChatMessage[] = body.messages.map((m: any) => ({
-      role: m.role, content: typeof m.content === 'string' ? m.content : '',
+      role: m.role,
+      // Preserve multimodal array content (images). Previously this discarded
+      // array content by coercing to string — that broke vision uploads.
+      content: Array.isArray(m.content)
+        ? m.content.filter((p: any) => p?.type === 'text' || p?.type === 'image_url')
+        : (typeof m.content === 'string' ? m.content : ''),
     }))
 
     // ── Conversation context ───────────────────────────────────
@@ -311,10 +316,14 @@ export async function POST(req: NextRequest) {
         } catch (e) { /* eslint-disable-next-line no-console */ console.error('playground bill failed:', e) }
 
         const lastUserIncoming = [...incoming].reverse().find((m) => m.role === 'user')?.content ?? ''
-        if (lastUserIncoming && assistantBuf && !stats?.allMembersFailed) {
+        // Extract text-only for DB storage — don't persist base64 image data (too large).
+        const userContentForSave = Array.isArray(lastUserIncoming)
+          ? lastUserIncoming.filter((p: any) => p?.type === 'text').map((p: any) => p.text).join('\n') || '[image message]'
+          : lastUserIncoming
+        if (userContentForSave && assistantBuf && !stats?.allMembersFailed) {
           saveTurn({
             conversationId: conv.conversationId,
-            userContent: lastUserIncoming,
+            userContent: userContentForSave,
             assistantContent: assistantBuf,
           }).catch((e) => { /* eslint-disable-next-line no-console */ console.error('saveTurn failed:', e) })
         }
