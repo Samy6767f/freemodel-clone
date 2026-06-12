@@ -1,0 +1,221 @@
+// PRODUCTION schema (Postgres).
+//
+// Identical to schema.prisma except the `datasource` block — this is what
+// runs on Railway, Vercel, or any non-SQLite environment.
+//
+// The vercel-build / railway-build script in package.json copies this file
+// over schema.prisma *inside the build environment* before running
+// `prisma generate`. Local repo is untouched; local dev keeps using SQLite.
+//
+// DATABASE_URL — the Postgres connection string. Railway injects it from
+// the Postgres add-on; Vercel from Neon / Vercel Postgres / Supabase. We do
+// NOT declare directUrl here — Prisma falls back to DATABASE_URL for
+// migrations + db push when none is set, which is what every modern host
+// does anyway. If you ever move to a Neon-style pooler split, add
+// `directUrl = env("DIRECT_URL")` back.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── users ─────────────────────────────────────────────────
+model User {
+  id            Int      @id @default(autoincrement())
+  email         String   @unique
+  name          String?
+  passwordHash  String?
+  telegramChatId      BigInt?
+  telegramVerifiedAt  DateTime?
+  telegramStartCode   String?  @unique
+  referralCode  String   @unique
+  balanceCents  Int      @default(0)
+  // Plan tier — "initiate" | "champion" | "hero" | "demigod".
+  plan          String   @default("initiate")
+  lifetimePaidCents Int  @default(0)
+  isAdmin       Boolean  @default(false)
+  isBanned      Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  apiKeys           ApiKey[]
+  referralsGiven    Referral[]          @relation("Referrer")
+  referralsReceived Referral[]          @relation("Referee")
+  transactions      BillingTransaction[]
+  usage             UsageLog[]
+  supportMessages   SupportMessage[]
+  conversations     Conversation[]
+}
+
+// ─── conversations (multi-turn context) ────────────────────
+model Conversation {
+  id         String    @id @default(cuid())
+  userId     Int
+  apiKeyId   Int?
+  title      String?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages   ConvMessage[]
+
+  @@index([userId, updatedAt])
+}
+
+model ConvMessage {
+  id              Int          @id @default(autoincrement())
+  conversationId  String
+  role            String
+  content         String
+  createdAt       DateTime     @default(now())
+
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+}
+
+// ─── api keys (proxy auth) ─────────────────────────────────
+model ApiKey {
+  id          Int       @id @default(autoincrement())
+  userId      Int
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  prefix      String
+  hash        String    @unique
+  label       String?
+  createdAt   DateTime  @default(now())
+  lastUsedAt  DateTime?
+  revokedAt   DateTime?
+
+  usage UsageLog[]
+
+  @@index([userId])
+}
+
+// ─── referrals ─────────────────────────────────────────────
+model Referral {
+  id              Int      @id @default(autoincrement())
+  referrerUserId  Int
+  refereeUserId   Int      @unique
+  referrer        User     @relation("Referrer", fields: [referrerUserId], references: [id], onDelete: Cascade)
+  referee         User     @relation("Referee",  fields: [refereeUserId],  references: [id], onDelete: Cascade)
+  code            String
+  creditedCents   Int      @default(0)
+  createdAt       DateTime @default(now())
+
+  @@index([referrerUserId])
+}
+
+// ─── billing transactions ──────────────────────────────────
+model BillingTransaction {
+  id           Int      @id @default(autoincrement())
+  userId       Int
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind         String
+  status       String
+  amountCents  Int
+  currency     String   @default("USD")
+  externalId   String?  @unique
+  payCurrency  String?
+  payAmount    String?
+  proofUrl     String?
+  note         String?
+  createdAt    DateTime @default(now())
+  completedAt  DateTime?
+
+  @@index([userId])
+  @@index([status])
+}
+
+// ─── usage log (per-proxy-call) ────────────────────────────
+model UsageLog {
+  id              Int      @id @default(autoincrement())
+  userId          Int
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  apiKeyId        Int?
+  apiKey          ApiKey?  @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+  model           String
+  inputTokens     Int      @default(0)
+  outputTokens    Int      @default(0)
+  cacheReadTokens Int      @default(0)
+  cacheWriteTokens Int     @default(0)
+  costCents       Int      @default(0)
+  status          Int
+  errorCode       String?
+  durationMs      Int      @default(0)
+  createdAt       DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([apiKeyId])
+}
+
+// ─── otp codes (login) ─────────────────────────────────────
+model OtpCode {
+  id        Int      @id @default(autoincrement())
+  email     String
+  codeHash  String
+  purpose   String
+  expiresAt DateTime
+  usedAt    DateTime?
+  attempts  Int      @default(0)
+  ip        String?
+  createdAt DateTime @default(now())
+
+  @@index([email, purpose, createdAt])
+}
+
+// ─── support messages (contact form) ───────────────────────
+model SupportMessage {
+  id        Int      @id @default(autoincrement())
+  userId    Int?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  email     String
+  body      String
+  status    String   @default("open")
+  resolvedAt DateTime?
+  createdAt DateTime @default(now())
+
+  @@index([status])
+}
+
+// ─── Council telemetry (Observer system) ───────────────────
+model CouncilEvent {
+  id          Int      @id @default(autoincrement())
+  kind        String
+  provider    String?
+  model       String?
+  workflow    String?
+  mode        String?
+  ok          Boolean  @default(true)
+  latencyMs   Int      @default(0)
+  errorClass  String?
+  errorMsg    String?
+  tokensIn    Int      @default(0)
+  tokensOut   Int      @default(0)
+  userId      Int?
+  createdAt   DateTime @default(now())
+
+  @@index([kind, createdAt])
+  @@index([provider, model, createdAt])
+  @@index([workflow, mode, createdAt])
+  @@index([ok, createdAt])
+}
+
+model ObserverReport {
+  id              Int      @id @default(autoincrement())
+  kind            String   @default("periodic")
+  summary         String
+  patterns        String   @default("[]")
+  recommendations String   @default("[]")
+  criticalAlerts  String   @default("[]")
+  windowStart     DateTime
+  windowEnd       DateTime
+  eventCount      Int      @default(0)
+  unresolved      String   @default("[]")
+  createdAt       DateTime @default(now())
+
+  @@index([createdAt])
+}

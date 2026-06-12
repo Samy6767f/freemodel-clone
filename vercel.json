@@ -1,0 +1,29 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run vercel-build",
+  "framework": "nextjs",
+  "regions": ["iad1"],
+  "functions": {
+    "src/app/v1/messages/route.ts": {
+      "maxDuration": 60
+    },
+    "src/app/v1/chat/completions/route.ts": {
+      "maxDuration": 60
+    },
+    "src/app/api/billing/crypto/webhook/route.ts": {
+      "maxDuration": 30
+    },
+    "src/app/api/billing/upi/route.ts": {
+      "maxDuration": 30
+    },
+    "src/app/api/cron/observer/route.ts": {
+      "maxDuration": 30
+    },
+    "src/app/api/admin/observer/run/route.ts": {
+      "maxDuration": 30
+    },
+    "src/app/api/admin/health/route.ts": {
+      "maxDuration": 30
+    }
+  }
+}
