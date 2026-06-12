@@ -197,7 +197,7 @@ function extractSportsFromHistory(messages: ChatMessage[]): string[] {
   // Walk backwards through messages looking for a user message with sports keywords
   const reversed = [...messages].reverse()
   for (const msg of reversed) {
-    if (msg.role === 'user' && SPORTS_RE.test(msg.content)) {
+    if (msg.role === 'user' && typeof msg.content === 'string' && SPORTS_RE.test(msg.content)) {
       return extractSportsQueries(msg.content)
     }
   }
