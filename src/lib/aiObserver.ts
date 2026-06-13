@@ -21,6 +21,7 @@
 import { prisma } from './db'
 import { callChat } from './providers'
 import type { ProviderId } from './providers'
+import { runSkillEngine } from './aiSkillEngine'
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -656,11 +657,16 @@ export async function runAiObserverCycle(): Promise<void> {
     // Phase 1: All 3 personas (sequentially to avoid rate limits)
     const personaNames: PersonaName[] = ['SecurityAnalyst', 'ContentWriter', 'StudentTester']
     const findings: PersonaFinding[]  = []
+    const allCyclePrompts: Array<{ prompt: string; persona: string }> = []
 
     for (const name of personaNames) {
       try {
         const f = await runPersona(name, fileContents, lp)
         findings.push(f)
+        // Collect prompts for skill engine Doorman
+        for (const p of f.examplePrompts) {
+          allCyclePrompts.push({ prompt: p, persona: name })
+        }
         summaryLines.push(
           `${PERSONA_CONFIGS[name].emoji} ${name}: ${f.severity} — ${f.findings[0]?.slice(0,80) ?? 'no findings'}`,
         )
@@ -731,6 +737,21 @@ export async function runAiObserverCycle(): Promise<void> {
       } else {
         log('Coder returned no patch')
       }
+    }
+
+    // ── Phase 5: Skill Engine — Doorman picks best prompt → AI generates expert skill ──
+    try {
+      const skillResult = await runSkillEngine(allCyclePrompts, lp)
+      if (skillResult) {
+        log(`🎯 Skill Engine: synthesised skill "${skillResult.category}" (Doorman score ${skillResult.score})`)
+        summaryLines.push(`SkillEngine: new skill "${skillResult.category}" (score ${skillResult.score})`)
+      } else {
+        log('SkillEngine: no skill generated this cycle')
+      }
+    } catch (e) {
+      const msg = (e as Error).message?.slice(0, 150)
+      errors.push(`SkillEngine failed: ${msg}`)
+      log(`SkillEngine error: ${msg}`)
     }
 
   } catch (e) {
