@@ -182,7 +182,24 @@ model SupportMessage {
 }
 
 // ─── AI Observer pending patches ───────────────────────────
-model PendingPatch {\n  id              Int      @id @default(autoincrement())\n  filePath        String\n  newContent      String\n  reason          String\n  improvementGoal String\n  bossPersona     String\n  status          String   @default("pending")\n  commitSha       String?\n  commitMessage   String?\n  rejectedReason  String?\n  createdAt       DateTime @default(now())\n  updatedAt       DateTime @updatedAt\n\n  @@index([status, createdAt])\n}\n\n// ─── Council telemetry (Observer system) ───────────────────
+model PendingPatch {
+  id              Int      @id @default(autoincrement())
+  filePath        String
+  newContent      String
+  reason          String
+  improvementGoal String
+  bossPersona     String
+  status          String   @default("pending")
+  commitSha       String?
+  commitMessage   String?
+  rejectedReason  String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([status, createdAt])
+}
+
+// ─── Council telemetry (Observer system) ───────────────────
 model CouncilEvent {
   id          Int      @id @default(autoincrement())
   kind        String
