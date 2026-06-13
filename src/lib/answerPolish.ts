@@ -37,7 +37,8 @@ const SIGN_OFFS = [
 const BAN_PATTERNS: Array<{ pattern: RegExp; replacement: string }> = [
   { pattern: /\bvalued\s+(customer|user|member)\b/gi, replacement: '$1' },
   { pattern: /\brest\s+assured\b[,.]?\s*/gi, replacement: '' },
-  { pattern: /\bI\s+understand\s+(?:that\s+)?(?:you|your)\b/gi, replacement: 'You' },
+  { pattern: /\bI\s+understand\s+(?:that\s+)?you\b/gi, replacement: 'You' },
+  { pattern: /\bI\s+understand\s+your\b/gi, replacement: 'Your' },
   { pattern: /\bin\s+today'?s\s+(?:fast-paced\s+)?world\b[,.]?\s*/gi, replacement: '' },
   { pattern: /\bIn\s+conclusion[,.]\s*/gi, replacement: '' },
   { pattern: /\bIn\s+summary[,.]\s*/gi, replacement: '' },
@@ -160,7 +161,7 @@ function normalizeMathNotation(text: string): string {
     s = s.replace(/\$\$([^$]+?)\$\$/g, '$1')
     s = s.replace(/\$([^$\n]+?)\$/g, '$1')
     // Display math \[...\]
-    s = s.replace(/\\\[([^\]]+?)\\\]/g, '\n$1\n')
+    s = s.replace(/\\\[([\s\S]+?)\\\]/g, '\n$1\n')
     return s
   }).join('')
 }
@@ -218,7 +219,7 @@ export function cleanAnswer(text: string): string {
     if (i % 2 === 1) return part
     return part
       .replace(/\s*\[\d{1,2}\](?:\[\d{1,2}\])*/g, '')
-      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/([^\n]) {2,}/g, '$1 ')
   }).join('').trim()
 
   // Safety net: never return empty/near-empty when the original wasn't.
