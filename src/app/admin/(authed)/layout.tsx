@@ -25,6 +25,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
               <Tab href="/admin/magic">Magic links</Tab>
               <Tab href="/admin/health">Health</Tab>
               <Tab href="/admin/observer">Observer</Tab>
+              <Tab href="/admin/patches">Patches</Tab>
             </div>
           </div>
           <div className="flex items-center gap-3 text-sm">
