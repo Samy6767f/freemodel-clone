@@ -177,10 +177,17 @@ function stripTypeScript(code: string): string {
   // Skip a TS type expression starting at position i (after the colon/paren).
   // Returns the new index after the type.
   function skipType(pos: number): number {
-    let depth = 0  // track <>, [], {}
+    let depth = 0           // track <>, [], {}
+    let sawTypeChar = false // true once a real type token has been consumed
     while (pos < n) {
       const ch = code[pos]
-      if (ch === '<' || ch === '[' || ch === '{') { depth++; pos++; continue }
+      if (ch === '{') {
+        // `{` as the very first thing → object-type literal, e.g. `: { x: number }`.
+        // `{` AFTER type tokens, e.g. `: number {` → function/method body — stop, don't eat it.
+        if (depth === 0 && sawTypeChar) break
+        depth++; pos++; sawTypeChar = true; continue
+      }
+      if (ch === '<' || ch === '[') { depth++; pos++; sawTypeChar = true; continue }
       if (ch === '>' || ch === ']' || ch === '}') {
         if (depth > 0) { depth--; pos++; continue }
         break
@@ -193,6 +200,7 @@ function stripTypeScript(code: string): string {
         // Stop at ? ( ternary operator — not inside generics)
         if (ch === '?') break
       }
+      if (ch !== ' ' && ch !== '\t') sawTypeChar = true
       pos++
     }
     return pos
