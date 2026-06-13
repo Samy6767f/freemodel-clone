@@ -84,30 +84,31 @@ const ANALYST_CHAIN: M[] = [
   { provider: 'hf',         model: 'meta-llama/Llama-3.3-70B-Instruct',    maxTok: 2000  },
 ]
 
-// CODER — precise code writers, free only
+// CODER — precise code writers, free only, longer timeouts needed for full file output
 const CODER_CHAIN: M[] = [
-  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1.5'             },
   { provider: 'nim',        model: 'nvidia/nemotron-3-super-120b-a12b'                    },
-  { provider: 'nim',        model: 'deepseek-ai/deepseek-v4-flash'                        },
-  { provider: 'nim',        model: 'qwen/qwen3.5-397b-a17b'                               },
+  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1.5'             },
   { provider: 'nim',        model: 'qwen/qwen3.5-122b-a10b'                               },
+  { provider: 'nim',        model: 'meta/llama-3.3-70b-instruct'                          },
+  { provider: 'nim',        model: 'qwen/qwen3-next-80b-a3b-instruct'                     },
   { provider: 'openrouter', model: 'nvidia/nemotron-3-super-120b-a12b:free'               },
   { provider: 'openrouter', model: 'qwen/qwen3-235b-a22b:free',             maxTok: 6000 },
   { provider: 'openrouter', model: 'deepseek/deepseek-r1:free',             maxTok: 6000 },
   { provider: 'openrouter', model: 'nex-agi/nex-n2-pro:free'                              },
   { provider: 'openrouter', model: 'google/gemma-4-31b-it:free'                           },
   { provider: 'openrouter', model: 'meta-llama/llama-3.3-70b-instruct:free'               },
-  { provider: 'groq',       model: 'llama-3.3-70b-versatile'                              },
   { provider: 'hf',         model: 'Qwen/Qwen2.5-72B-Instruct',            maxTok: 3000  },
   { provider: 'hf',         model: 'meta-llama/Llama-3.3-70B-Instruct',    maxTok: 3000  },
 ]
 
-// PROMPT GENERATOR — small fast model to generate varied test prompts
+// PROMPT GENERATOR — NIM first (no Groq), small/fast models only
 const PROMPTGEN_CHAIN: M[] = [
-  { provider: 'groq',       model: 'llama-3.3-70b-versatile'                              },
-  { provider: 'nim',        model: 'meta/llama-3.3-70b-instruct'                          },
-  { provider: 'openrouter', model: 'meta-llama/llama-3.3-70b-instruct:free'               },
-  { provider: 'nim',        model: 'meta/llama-3.1-8b-instruct'                           },
+  { provider: 'nim',        model: 'meta/llama-3.3-70b-instruct',          maxTok: 400   },
+  { provider: 'nim',        model: 'meta/llama-3.1-8b-instruct',           maxTok: 400   },
+  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1.5', maxTok: 400 },
+  { provider: 'openrouter', model: 'meta-llama/llama-3.3-70b-instruct:free', maxTok: 400 },
+  { provider: 'openrouter', model: 'google/gemma-4-31b-it:free',           maxTok: 400   },
+  { provider: 'hf',         model: 'meta-llama/Llama-3.3-70B-Instruct',   maxTok: 400   },
 ]
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -262,6 +263,7 @@ async function callBrain(
   user:        string,
   logPrefix:   string,
   defaultMaxTok = 4000,
+  timeoutMs     = 150_000,
 ): Promise<string> {
   let lastErr: unknown = null
   for (const m of chain) {
@@ -271,7 +273,7 @@ async function callBrain(
       const r = await callChat(
         m.provider, m.model,
         [{ role: 'system', content: system }, { role: 'user', content: user }],
-        { temperature: 0.2, maxTokens: maxTok, timeoutMs: 120_000 },
+        { temperature: 0.2, maxTokens: maxTok, timeoutMs },
       )
       const cleaned = r.text
         .replace(/^```json\s*/i,'').replace(/^```\s*/i,'').replace(/\s*```$/i,'').trim()
@@ -401,10 +403,19 @@ async function generatePrompts(persona: PersonaName, lp: string): Promise<string
     `- Output: ["prompt1", "prompt2", "prompt3", "prompt4", "prompt5"]`
 
   try {
-    const raw = await callBrain(PROMPTGEN_CHAIN, system, user, `${lp}[PromptGen:${persona}]`, 500)
-    const arr = JSON.parse(raw)
+    const raw = await callBrain(PROMPTGEN_CHAIN, system, user, `${lp}[PromptGen:${persona}]`, 400)
+    // Aggressively clean: strip markdown fences, control chars, then parse
+    const cleaned = raw
+      .replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '')
+      .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ' ')  // strip control chars except \n \r \t
+      .replace(/\r/g, '')
+      .trim()
+    // Extract JSON array even if model added prose before/after
+    const match = cleaned.match(/\[[\s\S]*\]/)
+    if (!match) throw new Error('No JSON array found in response')
+    const arr = JSON.parse(match[0])
     if (Array.isArray(arr) && arr.length >= 3) {
-      return arr.slice(0,5).map(String).filter(s => s.trim().length > 3)
+      return arr.slice(0, 5).map(String).filter(s => s.trim().length > 3)
     }
   } catch (e) {
     console.warn(`${lp} PromptGen for ${persona} failed: ${(e as Error).message?.slice(0,80)}`)
@@ -577,8 +588,8 @@ Respond STRICT JSON only:
     `CURRENT CONTENT:\n\`\`\`typescript\n${currentContent}\n\`\`\`\n\n` +
     `Write the improved complete file now. Remember: complete file, all exports preserved, valid TypeScript.`
 
-  // Coder needs more tokens for full file output
-  const raw = await callBrain(CODER_CHAIN, CODER_SYSTEM, userMsg, `${lp}[Coder]`, 6000)
+  // Coder needs more tokens + longer timeout for full file output
+  const raw = await callBrain(CODER_CHAIN, CODER_SYSTEM, userMsg, `${lp}[Coder]`, 6000, 240_000)
 
   try {
     const obj = JSON.parse(raw)
