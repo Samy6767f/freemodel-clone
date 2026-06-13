@@ -237,3 +237,35 @@ model ObserverReport {
 
   @@index([createdAt])
 }
+
+// ─── AI Skill Library (SkillEngine) ────────────────────────
+// One row per skill category. Upserted after each Observer cycle.
+// Runtime: matched against user prompts via triggerKeywords,
+// injected into system prompt when a match is found.
+model AiSkill {
+  id               Int      @id @default(autoincrement())
+  // Unique classification label e.g. "Enterprise React Frontend"
+  category         String   @unique
+  // Comma-separated keywords used to match incoming user prompts at runtime
+  triggerKeywords  String
+  description      String
+  // basic | intermediate | advanced | expert
+  complexity       String   @default("intermediate")
+  // Full expert strategy injected into system prompt on match
+  strategy         String
+  // Ideal response structure / skeleton
+  exampleStructure String
+  // The winning prompt from Doorman that triggered this skill
+  sourcePrompt     String
+  // Which Observer persona produced the winning prompt
+  sourcePersona    String
+  // Doorman score that produced this skill (0-100); higher = better
+  doormanScore     Int      @default(0)
+  // Soft-delete / disable without removing
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([isActive, doormanScore])
+  @@index([createdAt])
+}

@@ -279,3 +279,23 @@ model ObserverReport {
 
   @@index([createdAt])
 }
+
+// ─── AI Skill Library (SkillEngine) ────────────────────────
+model AiSkill {
+  id               Int      @id @default(autoincrement())
+  category         String   @unique
+  triggerKeywords  String
+  description      String
+  complexity       String   @default("intermediate")
+  strategy         String
+  exampleStructure String
+  sourcePrompt     String
+  sourcePersona    String
+  doormanScore     Int      @default(0)
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([isActive, doormanScore])
+  @@index([createdAt])
+}
