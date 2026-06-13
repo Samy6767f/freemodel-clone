@@ -120,7 +120,7 @@ async function runJudge0(langId: number, code: string, stdin = ''): Promise<Exec
 const LANG_ALIASES: Record<string, string> = {
   py: 'python', python3: 'python', python: 'python',
   js: 'javascript', javascript: 'javascript', node: 'javascript', nodejs: 'javascript',
-  ts: 'javascript', typescript: 'javascript',   // Transpile TS to JS for execution
+  ts: 'typescript', typescript: 'typescript',  // type-stripped before execution
   rb: 'ruby', ruby: 'ruby',
   cs: 'csharp', csharp: 'csharp',
   'c++': 'cpp', cpp: 'cpp', cc: 'cpp',
@@ -159,10 +159,38 @@ export type ExecResult =
   | { ok: true; stdout: string; stderr: string; exitCode: number | null; language: string }
   | { ok: false; error: string }
 
+
+// ── TypeScript → JavaScript type stripper ────────────────────────────────────
+// Removes type annotations so TS code runs in any plain JS runtime.
+// Handles the common cases: : Type, <Generic>, as Type, interface/type blocks.
+function stripTypeScript(code: string): string {
+  return code
+    // Remove generic type params from function calls/declarations: fn<T>( → fn(
+    // but preserve JSX-style <Component> only if not followed by identifier chars
+    .replace(/<[A-Z][A-Za-z0-9_, ]*>/g, '')
+    // Remove type annotations after identifiers: (x: number) → (x)
+    .replace(/:\s*[A-Za-z][A-Za-z0-9<>\[\]|&,. ]*(?=[,)=;\n{])/g, '')
+    // Remove return type annotations: ): ReturnType => → ) =>
+    .replace(/\)\s*:\s*[A-Za-z][A-Za-z0-9<>\[\]|&,. ]*(?=\s*[=>{])/g, ')')
+    // Remove 'as Type' casts
+    .replace(/\s+as\s+[A-Za-z][A-Za-z0-9<>\[\]|&,.? ]+/g, '')
+    // Remove interface declarations (single-line and multi-line)
+    .replace(/^\s*interface\s+\w+[^{]*\{[^}]*\}/gm, '')
+    // Remove type alias declarations
+    .replace(/^\s*type\s+\w+\s*=\s*[^;\n]+[;\n]/gm, '')
+    // Remove access modifiers in classes
+    .replace(/\b(public|private|protected|readonly)\s+/g, '')
+    // Remove ! non-null assertion
+    .replace(/!(\s*[.\[])/g, '$1')
+    // Clean up any double-space artifacts
+    .replace(/  +/g, ' ')
+}
+
 /** Run a snippet of code — tries Piston (if configured) then Judge0 CE. */
 export async function runPiston(lang: string, code: string, stdin = ''): Promise<ExecResult> {
   let normalized = LANG_ALIASES[lang.trim().toLowerCase()] ?? lang.trim().toLowerCase()
-  if (normalized === 'typescript') normalized = 'typescript'  // Judge0 supports TS natively
+  const isTypeScript = normalized === 'typescript'
+  if (isTypeScript) normalized = 'javascript'  // run as JS after stripping types
   if (NON_EXECUTABLE.has(normalized)) {
     return { ok: false, error: `"${lang}" is not an executable language` }
   }
@@ -172,7 +200,8 @@ export async function runPiston(lang: string, code: string, stdin = ''): Promise
     let runtimes: Runtime[]
     try { runtimes = await getRuntimes() } catch { runtimes = [] }
 
-    const pistonNorm = normalized === 'typescript' ? 'javascript' : normalized
+    const pistonNorm = normalized  // already mapped to 'javascript'
+    const execCode = isTypeScript ? stripTypeScript(code) : code
     const rt = runtimes.find((r) => r.language === pistonNorm || r.aliases?.includes(pistonNorm))
 
     if (rt) {
@@ -193,7 +222,7 @@ export async function runPiston(lang: string, code: string, stdin = ''): Promise
           body:    JSON.stringify({
             language:        rt.language,
             version:         rt.version,
-            files:           [{ name: filename, content: code }],
+            files:           [{ name: filename, content: execCode }],
             stdin,
             run_timeout:     10000,
             compile_timeout: 10000,
@@ -227,7 +256,8 @@ export async function runPiston(lang: string, code: string, stdin = ''): Promise
   if (!langId) return { ok: false, error: `unsupported language: ${lang}` }
 
   try {
-    return await runJudge0(langId, code, stdin)
+    const j0Code = isTypeScript ? stripTypeScript(code) : code
+    return await runJudge0(langId, j0Code, stdin)
   } catch (e: any) {
     return { ok: false, error: `sandbox unavailable: ${e?.message ?? e}` }
   }
