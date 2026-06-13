@@ -102,11 +102,117 @@ function stripOrphanCardJsonFences(text: string): string {
 }
 
 /**
+ *  Find the matching closing brace for a `{` at `openIdx` (which must point
+ *  at the `{` character itself), accounting for nesting. Returns the index
+ *  of the matching `}`, or -1 if unbalanced.
+ */
+function matchBrace(s: string, openIdx: number): number {
+  let depth = 0
+  for (let i = openIdx; i < s.length; i++) {
+    if (s[i] === '{') depth++
+    else if (s[i] === '}') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+/**
+ *  Generic helper for one-argument LaTeX commands of the form
+ *  `\cmd{...}` (possibly nested) → `pre + inner + post`, e.g.
+ *  `\text{...}` → inner, `\sqrt{...}` → `√(inner)`.
+ */
+function unwrapBraceCommand(
+  s: string,
+  cmdRe: RegExp, // must match the command name including leading backslash, e.g. /\\sqrt/g
+  pre: string,
+  post: string,
+): string {
+  let out = ''
+  let i = 0
+  const re = new RegExp(cmdRe.source, cmdRe.flags.includes('g') ? cmdRe.flags : cmdRe.flags + 'g')
+  while (i < s.length) {
+    re.lastIndex = i
+    const m = re.exec(s)
+    if (!m) { out += s.slice(i); break }
+    if (m.index !== i) {
+      out += s.slice(i, m.index)
+      i = m.index
+    }
+    const braceIdx = m.index + m[0].length
+    if (s[braceIdx] !== '{') {
+      out += m[0]
+      i = braceIdx
+      continue
+    }
+    const closeIdx = matchBrace(s, braceIdx)
+    if (closeIdx === -1) {
+      out += m[0]
+      i = braceIdx
+      continue
+    }
+    const inner = s.slice(braceIdx + 1, closeIdx)
+    out += pre + inner + post
+    i = closeIdx + 1
+  }
+  return out
+}
+
+/**
+ *  Two-argument LaTeX commands of the form `\cmd{A}{B}` (each possibly
+ *  nested) → a custom string built from A and B, e.g.
+ *  `\frac{A}{B}` → `(A)/(B)`, `\binom{n}{k}` → `C(n,k)`.
+ */
+function unwrapTwoArgCommand(
+  s: string,
+  cmdRe: RegExp, // must include leading backslash and the `g` flag
+  build: (a: string, b: string) => string,
+): string {
+  let out = ''
+  let i = 0
+  const re = new RegExp(cmdRe.source, cmdRe.flags.includes('g') ? cmdRe.flags : cmdRe.flags + 'g')
+  while (i < s.length) {
+    re.lastIndex = i
+    const m = re.exec(s)
+    if (!m) { out += s.slice(i); break }
+    if (m.index !== i) {
+      out += s.slice(i, m.index)
+      i = m.index
+    }
+    const firstBrace = m.index + m[0].length
+    if (s[firstBrace] !== '{') { out += m[0]; i = firstBrace; continue }
+    const firstClose = matchBrace(s, firstBrace)
+    if (firstClose === -1) { out += m[0]; i = firstBrace; continue }
+    let secondBrace = firstClose + 1
+    while (s[secondBrace] === ' ') secondBrace++ // tolerate `\frac{a} {b}`
+    if (s[secondBrace] !== '{') { out += m[0]; i = firstBrace; continue }
+    const secondClose = matchBrace(s, secondBrace)
+    if (secondClose === -1) { out += m[0]; i = firstBrace; continue }
+    const a = s.slice(firstBrace + 1, firstClose)
+    const b = s.slice(secondBrace + 1, secondClose)
+    out += build(a, b)
+    i = secondClose + 1
+  }
+  return out
+}
+
+/**
  *  LaTeX → plain-text backstop.
  *  Models keep emitting LaTeX despite persona rules. This deterministic pass
  *  converts the most common LaTeX constructs to Unicode/ASCII equivalents so
  *  users don't see raw \frac{a}{b} or $\sqrt{x}$ in answers.
  *  Only operates on prose — code fences are left untouched.
+ *
+ *  Nesting fix: the previous implementation used `[^{}]+` placeholder
+ *  groups, which cannot match nested braces — `\frac{\sqrt{x}}{2}` or
+ *  `\frac{x^{2}}{y}` would not match \frac AT ALL and raw LaTeX leaked into
+ *  user-facing answers. unwrapBraceCommand/unwrapTwoArgCommand are
+ *  brace-aware (track depth) so they handle arbitrary nesting directly.
+ *  We still iterate the whole pass to a fixed point (capped) because
+ *  unwrapping one command can expose another that needs its own pass,
+ *  e.g. `\left(\frac{1}{2}\right)` → drop \left/\right → `(\frac{1}{2})`
+ *  → \frac resolves on pass 2 → `((1)/(2))`.
  */
 function normalizeMathNotation(text: string): string {
   // Split on code fences so we never mangle code blocks.
@@ -114,56 +220,185 @@ function normalizeMathNotation(text: string): string {
   const parts = text.split(fenceRe)
   return parts.map((part, i) => {
     if (i % 2 === 1) return part  // inside a code fence — skip
+
+    const MAX_PASSES = 6
     let s = part
-    // \frac{a}{b} → (a)/(b)
-    s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, '($1)/($2)')
-    // \sqrt{x} → √(x), \sqrt x → √x
-    s = s.replace(/\\sqrt\{([^{}]+)\}/g, '√($1)')
-    s = s.replace(/\\sqrt\s+(\S+)/g, '√$1')
-    // \sum_{a}^{b} → Σ(a to b), bare \sum → Σ
-    s = s.replace(/\\sum_\{([^{}]+)\}\^\{([^{}]+)\}/g, 'Σ($1 to $2)')
-    s = s.replace(/\\sum/g, 'Σ')
-    // \int_{a}^{b} → ∫(a to b), bare \int → ∫
-    s = s.replace(/\\int_\{([^{}]+)\}\^\{([^{}]+)\}/g, '∫($1 to $2)')
-    s = s.replace(/\\int/g, '∫')
-    // \prod → ∏, \infty → ∞, \pm → ±, \neq → ≠, \leq → ≤, \geq → ≥
-    s = s.replace(/\\prod/g, '∏')
-    s = s.replace(/\\infty/g, '∞')
-    s = s.replace(/\\pm/g, '±')
-    s = s.replace(/\\mp/g, '∓')
-    s = s.replace(/\\neq/g, '≠')
-    s = s.replace(/\\leq/g, '≤')
-    s = s.replace(/\\geq/g, '≥')
-    s = s.replace(/\\approx/g, '≈')
-    s = s.replace(/\\times/g, '×')
-    s = s.replace(/\\div/g, '÷')
-    s = s.replace(/\\cdot/g, '·')
-    // Greek letters
-    s = s.replace(/\\alpha/g, 'α').replace(/\\beta/g, 'β').replace(/\\gamma/g, 'γ')
-    s = s.replace(/\\delta/g, 'δ').replace(/\\epsilon/g, 'ε').replace(/\\zeta/g, 'ζ')
-    s = s.replace(/\\eta/g, 'η').replace(/\\theta/g, 'θ').replace(/\\iota/g, 'ι')
-    s = s.replace(/\\kappa/g, 'κ').replace(/\\lambda/g, 'λ').replace(/\\mu/g, 'μ')
-    s = s.replace(/\\nu/g, 'ν').replace(/\\xi/g, 'ξ').replace(/\\pi/g, 'π')
-    s = s.replace(/\\rho/g, 'ρ').replace(/\\sigma/g, 'σ').replace(/\\tau/g, 'τ')
-    s = s.replace(/\\phi/g, 'φ').replace(/\\chi/g, 'χ').replace(/\\psi/g, 'ψ')
-    s = s.replace(/\\omega/g, 'ω')
-    s = s.replace(/\\Delta/g, 'Δ').replace(/\\Sigma/g, 'Σ').replace(/\\Pi/g, 'Π')
-    s = s.replace(/\\Omega/g, 'Ω').replace(/\\Lambda/g, 'Λ').replace(/\\Theta/g, 'Θ')
-    // \text{...} → the inner text
-    s = s.replace(/\\text\{([^{}]+)\}/g, '$1')
-    // \mathbf{x}, \mathrm{x} → x
-    s = s.replace(/\\math(?:bf|rm|it|cal|bb)\{([^{}]+)\}/g, '$1')
-    // ^{n} → ^n (for simple superscripts), _{n} → _n
-    s = s.replace(/\^\{([^{}]+)\}/g, '^$1')
-    s = s.replace(/_\{([^{}]+)\}/g, '_$1')
-    // Strip inline math delimiters $...$ and \(...\) — content already cleaned above
-    s = s.replace(/\\\(([^)]+?)\\\)/g, '$1')
-    s = s.replace(/\$\$([^$]+?)\$\$/g, '$1')
-    s = s.replace(/\$([^$\n]+?)\$/g, '$1')
-    // Display math \[...\]
-    s = s.replace(/\\\[([\s\S]+?)\\\]/g, '\n$1\n')
+    for (let pass = 0; pass < MAX_PASSES; pass++) {
+      const before = s
+      s = applyMathPass(s)
+      if (s === before) break
+    }
     return s
   }).join('')
+}
+
+/** One full pass of LaTeX→Unicode/ASCII substitutions. Brace-aware helpers
+ *  handle nesting directly; normalizeMathNotation iterates this to a fixed
+ *  point for expressions where unwrapping one command exposes another. */
+function applyMathPass(part: string): string {
+  let s = part
+
+  // Strip math delimiters FIRST, before content substitutions, so the
+  // single-dollar backslash check below still sees the LaTeX command's
+  // backslash (e.g. in `$\frac{a}{b}$`) rather than its already-converted
+  // form (`$(a)/(b)$`, no backslash) — the latter is indistinguishable from
+  // currency and would wrongly keep the dollar signs. \frac etc. inside are
+  // converted by the rest of this pass (or the next fixed-point pass).
+  s = s.replace(/\\\(([\s\S]+?)\\\)/g, '$1')
+  s = s.replace(/\$\$([\s\S]+?)\$\$/g, '$1')
+  s = s.replace(/\\\[([\s\S]+?)\\\]/g, '\n$1\n')
+  // Single-dollar inline math: only strip the delimiters when the content
+  // contains an actual LaTeX command (a backslash) — that's the reliable
+  // signal this is leaked LaTeX rather than two unrelated currency amounts
+  // like "$5 and the discount is $10". A loose "any letter" check let the
+  // lazy match span across both dollar signs and swallow the prose between
+  // them (e.g. "The price is $5 and the discount is $10" → mangled).
+  s = s.replace(/\$([^$\n]*?\\[^$\n]*?)\$/g, '$1')
+
+  // \left( \left[ \left\{ \left| \left\| \left. and matching \right* —
+  // these are just sizing hints; drop the \left/\right and normalize the
+  // delimiter itself (\{ → {, \} → }, \| → ‖, . → nothing).
+  s = s.replace(/\\(?:left|right)(\\?[(){}[\]|.]|\\\|)/g, (_m, d: string) => {
+    if (d === '.') return ''
+    if (d === '\\{') return '{'
+    if (d === '\\}') return '}'
+    if (d === '\\|') return '‖'
+    return d
+  })
+
+  // \frac{A}{B} → (A)/(B) — brace-aware, handles nested {} in A or B
+  // (e.g. \frac{x^{2}}{\sqrt{y}}, the original failure case).
+  s = unwrapTwoArgCommand(s, /\\frac/g, (a, b) => `(${a})/(${b})`)
+  // \dfrac / \tfrac behave like \frac for our purposes.
+  s = unwrapTwoArgCommand(s, /\\(?:dfrac|tfrac)/g, (a, b) => `(${a})/(${b})`)
+  // \binom{n}{k} → C(n,k)
+  s = unwrapTwoArgCommand(s, /\\binom/g, (a, b) => `C(${a},${b})`)
+
+  // \sqrt{x} → √(x) — brace-aware, handles nested {} (e.g. \sqrt{\frac{a}{b}}).
+  s = unwrapBraceCommand(s, /\\sqrt/g, '√(', ')')
+  // \sqrt x (no braces) → √x
+  s = s.replace(/\\sqrt\s+(\S+)/g, '√$1')
+
+  // \sum_{a}^{b} / \sum_{a}^b / \sum^{b}_{a} → Σ(a to b)
+  s = s.replace(/\\sum(?:_\{([^{}]*)\}\^\{([^{}]*)\}|_\{([^{}]*)\}\^(\S+)|\^\{([^{}]*)\}_\{([^{}]*)\})/g,
+    (_m, a1, b1, a2, b2, b3, a3) => `Σ(${a1 ?? a2 ?? a3} to ${b1 ?? b2 ?? b3})`)
+  s = s.replace(/\\sum/g, 'Σ')
+
+  // \int_{a}^{b} / \int_{a}^b / \int^{b}_{a} → ∫(a to b)
+  s = s.replace(/\\int(?:_\{([^{}]*)\}\^\{([^{}]*)\}|_\{([^{}]*)\}\^(\S+)|\^\{([^{}]*)\}_\{([^{}]*)\})/g,
+    (_m, a1, b1, a2, b2, b3, a3) => `∫(${a1 ?? a2 ?? a3} to ${b1 ?? b2 ?? b3})`)
+  s = s.replace(/\\int/g, '∫')
+
+  // \prod with bounds, similar to \sum/\int.
+  s = s.replace(/\\prod(?:_\{([^{}]*)\}\^\{([^{}]*)\}|_\{([^{}]*)\}\^(\S+))/g,
+    (_m, a1, b1, a2, b2) => `∏(${a1 ?? a2} to ${b1 ?? b2})`)
+  s = s.replace(/\\prod/g, '∏')
+
+  // \lim_{x \to a} → lim(x→a)
+  s = s.replace(/\\lim_\{([^{}]*)\}/g, (_m, inner: string) =>
+    `lim(${inner.replace(/\\to/g, '→')})`)
+  s = s.replace(/\\lim/g, 'lim')
+
+  // Symbols & operators.
+  s = s.replace(/\\infty/g, '∞')
+  s = s.replace(/\\pm/g, '±')
+  s = s.replace(/\\mp/g, '∓')
+  s = s.replace(/\\neq/g, '≠')
+  s = s.replace(/\\leq/g, '≤')
+  s = s.replace(/\\geq/g, '≥')
+  s = s.replace(/\\ll/g, '≪')
+  s = s.replace(/\\gg/g, '≫')
+  s = s.replace(/\\approx/g, '≈')
+  s = s.replace(/\\simeq/g, '≃')
+  s = s.replace(/\\sim\b/g, '∼')
+  s = s.replace(/\\equiv/g, '≡')
+  s = s.replace(/\\propto/g, '∝')
+  s = s.replace(/\\times\b/g, '×')
+  s = s.replace(/\\div\b/g, '÷')
+  // \cdots/\cdotp are distinct commands — handle before the bare \cdot so
+  // \\cdot\b doesn't eat the "cdot" prefix of "cdots" and leave a stray "s".
+  s = s.replace(/\\cdotp\b/g, '·')
+  s = s.replace(/\\cdot\b/g, '·')
+  s = s.replace(/\\ast\b/g, '∗')
+  s = s.replace(/\\circ\b/g, '∘')
+  s = s.replace(/\\oplus\b/g, '⊕')
+  s = s.replace(/\\otimes\b/g, '⊗')
+
+  // Set / logic notation.
+  s = s.replace(/\\in\b/g, '∈')
+  s = s.replace(/\\notin\b/g, '∉')
+  s = s.replace(/\\subseteq\b/g, '⊆')
+  s = s.replace(/\\subset\b/g, '⊂')
+  s = s.replace(/\\supseteq\b/g, '⊇')
+  s = s.replace(/\\supset\b/g, '⊃')
+  s = s.replace(/\\cup\b/g, '∪')
+  s = s.replace(/\\cap\b/g, '∩')
+  s = s.replace(/\\setminus\b/g, '∖')
+  s = s.replace(/\\(?:emptyset|varnothing)\b/g, '∅')
+  s = s.replace(/\\forall\b/g, '∀')
+  s = s.replace(/\\nexists\b/g, '∄')
+  s = s.replace(/\\exists\b/g, '∃')
+  s = s.replace(/\\neg\b/g, '¬')
+  s = s.replace(/\\land\b/g, '∧')
+  s = s.replace(/\\lor\b/g, '∨')
+
+  // Arrows / implications.
+  s = s.replace(/\\(?:longrightarrow|to|rightarrow)\b/g, '→')
+  s = s.replace(/\\(?:longleftarrow|leftarrow)\b/g, '←')
+  s = s.replace(/\\(?:longleftrightarrow|leftrightarrow)\b/g, '↔')
+  s = s.replace(/\\(?:implies|Rightarrow)\b/g, '⇒')
+  s = s.replace(/\\Leftarrow\b/g, '⇐')
+  s = s.replace(/\\(?:iff|Leftrightarrow)\b/g, '⇔')
+
+  // Dots / ellipses.
+  s = s.replace(/\\[lc]dots\b/g, '…')
+  s = s.replace(/\\dots\b/g, '…')
+  s = s.replace(/\\vdots\b/g, '⋮')
+  s = s.replace(/\\ddots\b/g, '⋱')
+
+  // Calculus / vector symbols.
+  s = s.replace(/\\partial\b/g, '∂')
+  s = s.replace(/\\nabla\b/g, '∇')
+
+  // Greek letters (lowercase).
+  s = s.replace(/\\alpha\b/g, 'α').replace(/\\beta\b/g, 'β').replace(/\\gamma\b/g, 'γ')
+  s = s.replace(/\\delta\b/g, 'δ').replace(/\\varepsilon\b/g, 'ε').replace(/\\epsilon\b/g, 'ε').replace(/\\zeta\b/g, 'ζ')
+  s = s.replace(/\\eta\b/g, 'η').replace(/\\vartheta\b/g, 'ϑ').replace(/\\theta\b/g, 'θ').replace(/\\iota\b/g, 'ι')
+  s = s.replace(/\\kappa\b/g, 'κ').replace(/\\lambda\b/g, 'λ').replace(/\\mu\b/g, 'μ')
+  s = s.replace(/\\nu\b/g, 'ν').replace(/\\xi\b/g, 'ξ').replace(/\\varpi\b/g, 'ϖ').replace(/\\pi\b/g, 'π')
+  s = s.replace(/\\varrho\b/g, 'ϱ').replace(/\\rho\b/g, 'ρ').replace(/\\varsigma\b/g, 'ς').replace(/\\sigma\b/g, 'σ').replace(/\\tau\b/g, 'τ')
+  s = s.replace(/\\upsilon\b/g, 'υ').replace(/\\varphi\b/g, 'φ').replace(/\\phi\b/g, 'φ').replace(/\\chi\b/g, 'χ').replace(/\\psi\b/g, 'ψ')
+  s = s.replace(/\\omega\b/g, 'ω')
+  // Greek letters (uppercase).
+  s = s.replace(/\\Gamma\b/g, 'Γ').replace(/\\Delta\b/g, 'Δ').replace(/\\Theta\b/g, 'Θ')
+  s = s.replace(/\\Lambda\b/g, 'Λ').replace(/\\Xi\b/g, 'Ξ').replace(/\\Pi\b/g, 'Π')
+  s = s.replace(/\\Sigma\b/g, 'Σ').replace(/\\Upsilon\b/g, 'Υ').replace(/\\Phi\b/g, 'Φ')
+  s = s.replace(/\\Psi\b/g, 'Ψ').replace(/\\Omega\b/g, 'Ω')
+
+  // \overline{x}/\bar{x} → x̄, \vec{x} → x⃗, \hat{x} → x̂, \dot{x} → ẋ,
+  // \tilde{x} → x̃ — brace-aware so they work on multi-char and nested
+  // contents (combining marks visually attach to the trailing char, which
+  // reads correctly for the common single-symbol case).
+  s = unwrapBraceCommand(s, /\\(?:overline|bar)/g, '', '̄')
+  s = unwrapBraceCommand(s, /\\vec/g, '', '⃗')
+  s = unwrapBraceCommand(s, /\\hat/g, '', '̂')
+  s = unwrapBraceCommand(s, /\\dot/g, '', '̇')
+  s = unwrapBraceCommand(s, /\\tilde/g, '', '̃')
+
+  // \langle ... \rangle → ⟨ ... ⟩
+  s = s.replace(/\\langle/g, '⟨').replace(/\\rangle/g, '⟩')
+
+  // \text{...}, \mathrm{...}, \operatorname{...}, etc. → inner text
+  // (brace-aware, handles nested commands like \text{the \alpha value}).
+  s = unwrapBraceCommand(s, /\\text/g, '', '')
+  s = unwrapBraceCommand(s, /\\(?:mathbf|mathrm|mathit|mathcal|mathbb|mathsf|mathtt|operatorname|boldsymbol)/g, '', '')
+
+  // ^{n} → ^n, _{n} → _n (post-unwrap simplification; only collapses
+  // non-nested braces — anything still nested gets another pass).
+  s = s.replace(/\^\{([^{}]*)\}/g, '^$1')
+  s = s.replace(/_\{([^{}]*)\}/g, '_$1')
+
+  return s
 }
 
 /**
@@ -189,6 +424,12 @@ export function cleanAnswer(text: string): string {
 
   // Normalize LaTeX notation to plain Unicode/ASCII (backstop for persona failures).
   s = normalizeMathNotation(s)
+  // Snapshot the length right after math normalization. Stripping LaTeX
+  // markup can legitimately shrink very short inputs a lot (e.g.
+  // `\mathbf{F} = m\mathbf{a}` → `F = ma`, 24 → 6 chars) — that's correct
+  // output, not over-stripping, so the safety net below measures shrinkage
+  // from THIS baseline rather than the raw original.
+  const afterMath = s
 
   // Strip sign-offs.
   for (const re of SIGN_OFFS) s = s.replace(re, '')
@@ -222,10 +463,13 @@ export function cleanAnswer(text: string): string {
       .replace(/([^\n]) {2,}/g, '$1 ')
   }).join('').trim()
 
-  // Safety net: never return empty/near-empty when the original wasn't.
-  // Refusal lines like "I can't share my internal instructions." sometimes
-  // get caught by the regexes when they shouldn't.
-  if (original.trim().length >= 10 && s.length < 10) return original.trim()
-  if (s.length < original.length * 0.3 && original.trim().length >= 40) return original.trim()
+  // Safety net: never return empty/near-empty when the input (post-LaTeX-
+  // normalization) wasn't. Refusal lines like "I can't share my internal
+  // instructions." sometimes get caught by the regexes when they shouldn't.
+  // Thresholds compare against `afterMath`, not `original` — LaTeX markup
+  // removal can legitimately take a short input from e.g. 24 chars down to
+  // 6 (`\mathbf{F} = m\mathbf{a}` → `F = ma`), and that's NOT over-stripping.
+  if (afterMath.trim().length >= 10 && s.length < 10) return original.trim()
+  if (s.length < afterMath.length * 0.3 && afterMath.trim().length >= 40) return original.trim()
   return s
 }
