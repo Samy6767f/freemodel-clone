@@ -86,11 +86,11 @@ const ANALYST_CHAIN: M[] = [
 
 // CODER — precise code writers, free only, longer timeouts needed for full file output
 const CODER_CHAIN: M[] = [
-  { provider: 'nim',        model: 'nvidia/nemotron-3-super-120b-a12b'                    },
-  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1.5'             },
-  { provider: 'nim',        model: 'qwen/qwen3.5-122b-a10b'                               },
-  { provider: 'nim',        model: 'meta/llama-3.3-70b-instruct'                          },
-  { provider: 'nim',        model: 'qwen/qwen3-next-80b-a3b-instruct'                     },
+  { provider: 'nim',        model: 'nvidia/nemotron-3-super-120b-a12b',     maxTok: 4096  },
+  { provider: 'nim',        model: 'nvidia/llama-3.3-nemotron-super-49b-v1.5', maxTok: 4096 },
+  { provider: 'nim',        model: 'qwen/qwen3.5-122b-a10b',               maxTok: 4096  },
+  { provider: 'nim',        model: 'meta/llama-3.3-70b-instruct',          maxTok: 4096  },
+  { provider: 'nim',        model: 'qwen/qwen3-next-80b-a3b-instruct',     maxTok: 4096  },
   { provider: 'openrouter', model: 'nvidia/nemotron-3-super-120b-a12b:free'               },
   { provider: 'openrouter', model: 'qwen/qwen3-235b-a22b:free',             maxTok: 6000 },
   { provider: 'openrouter', model: 'deepseek/deepseek-r1:free',             maxTok: 6000 },
@@ -603,6 +603,21 @@ Respond STRICT JSON only:
       newContent: String(obj.newContent),
     }
   } catch (e) {
+    // Attempt to salvage truncated JSON by extracting newContent via regex
+    try {
+      const match = raw.match(/"newContent"\s*:\s*"([\s\S]+)/)
+      if (match) {
+        const partial = match[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').replace(/\\t/g, '\t').replace(/\\\\/g, '\\')
+        if (partial.trim().length >= 100) {
+          console.warn(`${lp} Coder JSON truncated — salvaged newContent (${partial.length} chars)`)
+          return {
+            path:       verdict.targetFile,
+            reason:     `${verdict.improvementGoal} — (salvaged from truncated response)`.slice(0, 250),
+            newContent: partial,
+          }
+        }
+      }
+    } catch { /* ignore salvage errors */ }
     console.warn(`${lp} Coder JSON parse failed: ${(e as Error).message?.slice(0,100)}`)
     return null
   }
