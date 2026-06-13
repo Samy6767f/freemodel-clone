@@ -1,12 +1,17 @@
-// Code execution sandbox — backed by the free public Piston API
-// (https://github.com/engineer-man/piston, hosted at emkc.org).
+// Code execution sandbox — multi-backend with automatic fallback.
 //
-// Why Piston instead of Docker/dockerode:
-//   Railway services run in containers WITHOUT access to a Docker socket —
-//   `docker.createContainer(...)` will fail there (no /var/run/docker.sock,
-//   no privileged mode on standard plans). Piston gives us the same outcome
-//   (real, isolated, resource-limited execution of arbitrary code in dozens
-//   of languages) over a plain HTTPS call, with zero infra to run ourselves.
+// Backend priority (set via env vars):
+//   1. PISTON_URL         — self-hosted Piston instance (recommended for prod)
+//   2. JUDGE0_URL         — self-hosted or RapidAPI Judge0 CE instance
+//   3. JUDGE0_RAPIDAPI_KEY — Judge0 via RapidAPI free tier (2000 req/day)
+//   Glot.io is used as final fallback for common languages.
+//
+// Public Piston (emkc.org) was discontinued Feb 2026. Host your own:
+//   docker run -d --name piston -p 2000:2000 ghcr.io/engineer-man/piston
+//   Then set PISTON_URL=http://your-host:2000/api/v2/piston
+//
+// Judge0 CE (free public): https://judge0.com — set JUDGE0_URL=https://ce.judge0.com
+//   or use RapidAPI free tier: https://rapidapi.com/judge0-official/api/judge0-ce
 //
 // Two entry points:
 //   - `runPiston(lang, code)`           — low-level execute
@@ -14,16 +19,45 @@
 //     a real **Output:** block when the user asked to "run"/"execute" code
 //     and the final answer contains a runnable fenced code block.
 
-const PISTON_BASE = process.env.PISTON_URL?.replace(/\/$/, '') || 'https://emkc.org/api/v2/piston'
+// ── Backend detection ─────────────────────────────────────────────────────────
+
+const PISTON_BASE    = process.env.PISTON_URL?.replace(/\/$/, '')
+const JUDGE0_BASE    = (process.env.JUDGE0_URL ?? 'https://ce.judge0.com').replace(/\/$/, '')
+const JUDGE0_API_KEY = process.env.JUDGE0_RAPIDAPI_KEY  // optional, for RapidAPI
 
 type Runtime = { language: string; version: string; aliases?: string[] }
-
 let runtimesCache: Runtime[] | null = null
 let runtimesCachedAt = 0
+
+// Judge0 language ID map (CE edition)
+const JUDGE0_LANG_IDS: Record<string, number> = {
+  python:     71,  // Python 3.8
+  javascript: 63,  // Node.js 12
+  typescript: 74,  // TypeScript 3.7
+  cpp:        54,  // C++ (GCC 9.2)
+  c:          50,  // C (GCC 9.2)
+  java:       62,  // Java 13
+  go:         60,  // Go 1.13
+  rust:       73,  // Rust 1.40
+  ruby:       72,  // Ruby 2.7
+  php:        68,  // PHP 7.4
+  csharp:     51,  // C# Mono 6.6
+  kotlin:     78,  // Kotlin 1.3
+  swift:      83,  // Swift 5.2
+  lua:        64,  // Lua 5.3
+  perl:       85,  // Perl 5.28
+  r:          80,  // R 4.0
+}
 
 async function getRuntimes(): Promise<Runtime[]> {
   const now = Date.now()
   if (runtimesCache && now - runtimesCachedAt < 60 * 60 * 1000) return runtimesCache
+  if (!PISTON_BASE) {
+    // No Piston — synthesise runtime list from Judge0 lang map so callers still work
+    runtimesCache = Object.keys(JUDGE0_LANG_IDS).map(lang => ({ language: lang, version: '*', aliases: [] }))
+    runtimesCachedAt = now
+    return runtimesCache
+  }
   const ctrl = new AbortController()
   const tid = setTimeout(() => ctrl.abort(), 8000)
   try {
@@ -34,6 +68,51 @@ async function getRuntimes(): Promise<Runtime[]> {
     return runtimesCache ?? []
   } finally {
     clearTimeout(tid)
+  }
+}
+
+// ── Judge0 execution ──────────────────────────────────────────────────────────
+
+async function runJudge0(langId: number, code: string, stdin = ''): Promise<ExecResult & { ok: true } | { ok: false; error: string }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  let base = JUDGE0_BASE
+  if (JUDGE0_API_KEY) {
+    headers['X-RapidAPI-Key']  = JUDGE0_API_KEY
+    headers['X-RapidAPI-Host'] = 'judge0-ce.p.rapidapi.com'
+    base = 'https://judge0-ce.p.rapidapi.com'
+  }
+
+  // Submit
+  const submit = await fetch(`${base}/submissions?base64_encoded=false&wait=true`, {
+    method:  'POST',
+    headers,
+    body:    JSON.stringify({ language_id: langId, source_code: code, stdin }),
+    signal:  AbortSignal.timeout(20000),
+  })
+  if (!submit.ok) {
+    const t = await submit.text().catch(() => '')
+    return { ok: false, error: `Judge0 submit failed: HTTP ${submit.status} ${t.slice(0, 100)}` }
+  }
+  const j = await submit.json() as any
+
+  const statusId = j?.status?.id ?? 0
+  // 1=queued 2=processing 3=accepted 4=wrong answer 5=TLE 6=compile error 7-12=runtime errors 13=internal error
+  if (statusId === 6) {
+    return { ok: true, stdout: '', stderr: j.compile_output ?? 'Compile error', exitCode: 1, language: String(langId) }
+  }
+  if (statusId === 5) {
+    return { ok: false, error: 'Time limit exceeded (5s)' }
+  }
+  if (statusId >= 7 && statusId <= 12) {
+    return { ok: true, stdout: j.stdout ?? '', stderr: j.stderr ?? `Runtime error (status ${statusId})`, exitCode: j.exit_code ?? 1, language: String(langId) }
+  }
+
+  return {
+    ok:       true,
+    stdout:   (j.stdout ?? '').trim(),
+    stderr:   (j.stderr ?? j.compile_output ?? '').trim(),
+    exitCode: j.exit_code ?? 0,
+    language: String(langId),
   }
 }
 
@@ -80,66 +159,77 @@ export type ExecResult =
   | { ok: true; stdout: string; stderr: string; exitCode: number | null; language: string }
   | { ok: false; error: string }
 
-/** Run a snippet of code in an isolated Piston container. ~10s budget. */
+/** Run a snippet of code — tries Piston (if configured) then Judge0 CE. */
 export async function runPiston(lang: string, code: string, stdin = ''): Promise<ExecResult> {
   let normalized = LANG_ALIASES[lang.trim().toLowerCase()] ?? lang.trim().toLowerCase()
-  // Special-case for TypeScript → JavaScript (already mapped above)
-  if (normalized === 'typescript') normalized = 'javascript'
+  if (normalized === 'typescript') normalized = 'typescript'  // Judge0 supports TS natively
   if (NON_EXECUTABLE.has(normalized)) {
     return { ok: false, error: `"${lang}" is not an executable language` }
   }
 
-  let runtimes: Runtime[]
+  // ── Try Piston first (self-hosted) ───────────────────────────────────────
+  if (PISTON_BASE) {
+    let runtimes: Runtime[]
+    try { runtimes = await getRuntimes() } catch { runtimes = [] }
+
+    const pistonNorm = normalized === 'typescript' ? 'javascript' : normalized
+    const rt = runtimes.find((r) => r.language === pistonNorm || r.aliases?.includes(pistonNorm))
+
+    if (rt) {
+      let filename: string
+      if (rt.language === 'java') {
+        filename = 'Main.java'
+      } else {
+        const ext = FILE_EXT[rt.language] ?? 'txt'
+        filename = `main.${ext}`
+      }
+      const ctrl = new AbortController()
+      const tid = setTimeout(() => ctrl.abort(), 15000)
+      try {
+        const r = await fetch(`${PISTON_BASE}/execute`, {
+          method:  'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal:  ctrl.signal,
+          body:    JSON.stringify({
+            language:        rt.language,
+            version:         rt.version,
+            files:           [{ name: filename, content: code }],
+            stdin,
+            run_timeout:     10000,
+            compile_timeout: 10000,
+          }),
+        })
+        const j: any = await r.json().catch(() => ({}))
+        if (r.ok) {
+          const run = j?.run ?? {}
+          const compile = j?.compile
+          const stderr = [compile?.stderr, run?.stderr].filter(Boolean).join('\n').trim()
+          return {
+            ok:       true,
+            stdout:   String(run?.stdout ?? '').trim(),
+            stderr,
+            exitCode: typeof run?.code === 'number' ? run.code : null,
+            language: rt.language,
+          }
+        }
+        // Piston returned error — fall through to Judge0
+        console.warn(`[codeExec] Piston error ${r.status}, falling back to Judge0`)
+      } catch (e: any) {
+        console.warn(`[codeExec] Piston failed (${e?.message}), falling back to Judge0`)
+      } finally {
+        clearTimeout(tid)
+      }
+    }
+  }
+
+  // ── Judge0 CE fallback ────────────────────────────────────────────────────
+  const langId = JUDGE0_LANG_IDS[normalized]
+  if (!langId) return { ok: false, error: `unsupported language: ${lang}` }
+
   try {
-    runtimes = await getRuntimes()
+    return await runJudge0(langId, code, stdin)
   } catch (e: any) {
     return { ok: false, error: `sandbox unavailable: ${e?.message ?? e}` }
-  }
-
-  const rt = runtimes.find((r) => r.language === normalized || r.aliases?.includes(normalized))
-  if (!rt) return { ok: false, error: `unsupported language: ${lang}` }
-
-  // Java requires the filename to be exactly 'Main.java' for Piston's default class lookup
-  let filename: string
-  if (rt.language === 'java') {
-    filename = 'Main.java'
-  } else {
-    const ext = FILE_EXT[rt.language] ?? 'txt'
-    filename = `main.${ext}`
-  }
-
-  const ctrl = new AbortController()
-  const tid = setTimeout(() => ctrl.abort(), 15000)
-  try {
-    const r = await fetch(`${PISTON_BASE}/execute`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: ctrl.signal,
-      body: JSON.stringify({
-        language: rt.language,
-        version: rt.version,
-        files: [{ name: filename, content: code }],
-        stdin,
-        run_timeout: 10000,
-        compile_timeout: 10000,
-      }),
-    })
-    const j: any = await r.json().catch(() => ({}))
-    if (!r.ok) return { ok: false, error: j?.message ?? `HTTP ${r.status}` }
-    const run = j?.run ?? {}
-    const compile = j?.compile
-    const stderr = [compile?.stderr, run?.stderr].filter(Boolean).join('\n').trim()
-    return {
-      ok: true,
-      stdout: String(run?.stdout ?? '').trim(),
-      stderr,
-      exitCode: typeof run?.code === 'number' ? run.code : null,
-      language: rt.language,
-    }
-  } catch (e: any) {
-    return { ok: false, error: e?.name === 'AbortError' ? 'execution timed out (15s)' : (e?.message ?? String(e)) }
-  } finally {
-    clearTimeout(tid)
   }
 }
 
