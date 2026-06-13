@@ -100,7 +100,7 @@ function shouldFanOut(workflow: Workflow, mode: DepthMode): boolean {
 function maxTokensFor(workflow: Workflow, mode: DepthMode): number {
   const base: Record<Workflow, number> = {
     trivial:        300,
-    chat:           800,
+    chat:           1200,   // was 800 — chat/fast was only 560 tokens, cutting mid-answer
     short_code:     1500,
     big_code:       5000,
     research:       2500,
@@ -113,7 +113,14 @@ function maxTokensFor(workflow: Workflow, mode: DepthMode): number {
     tool_call:      1500,
   }
   const b = base[workflow] ?? 1000
-  if (mode === 'fast')     return Math.round(b * 0.7)
+  // fast: trivial/chat/tool_call use 0.7x (still snappy).
+  // Substantive workflows use 0.9x so fast mode can finish a complete answer
+  // rather than truncating mid-sentence on anything longer than a definition.
+  const SUBSTANTIVE: ReadonlySet<string> = new Set([
+    'research', 'deep_reasoning', 'math', 'creative', 'short_code', 'big_code',
+    'long_context', 'translation',
+  ])
+  if (mode === 'fast')     return Math.round(b * (SUBSTANTIVE.has(workflow) ? 0.9 : 0.7))
   if (mode === 'balanced') return b
   return Math.round(b * 1.4)  // max
 }
