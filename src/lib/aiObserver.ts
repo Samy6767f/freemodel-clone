@@ -256,6 +256,36 @@ Respond STRICT JSON only — no markdown, no prose outside JSON:
   },
 }
 
+// ── extractJsonFromText — robust JSON extraction from LLM output ──────────────
+// Models frequently wrap JSON in markdown fences AND add prose before/after.
+// The old single-line replace only handled a fence that started on line 1.
+// This helper handles all cases:
+//   1. ```json\n{...}\n```  (fenced, possibly with prose before/after)
+//   2. raw JSON object/array with no fences
+//   3. truncated JSON (returns the raw text so callers can attempt salvage)
+
+function extractJsonFromText(raw: string): string {
+  // 1. Try to pull content from the FIRST ```json ... ``` or ``` ... ``` fence.
+  //    Use a non-greedy match so we don't span across multiple fence pairs.
+  const fenced = raw.match(/```(?:json)?\s*\n([\s\S]*?)\n?```/i)
+  if (fenced) {
+    const inner = fenced[1].trim()
+    if (inner) return inner
+  }
+
+  // 2. No fence (or empty fence) — strip any prose lines before the first
+  //    JSON delimiter ({ or [) and after the last closing delimiter (} or ]).
+  const firstBrace  = raw.search(/[{[]/)
+  const lastBrace   = Math.max(raw.lastIndexOf('}'), raw.lastIndexOf(']'))
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return raw.slice(firstBrace, lastBrace + 1).trim()
+  }
+
+  // 3. Fallback — return trimmed raw so the caller's JSON.parse surfaces a
+  //    useful error message rather than "Unexpected token W at position 0".
+  return raw.trim()
+}
+
 // ── callBrain — try a chain until one succeeds ────────────────────────────────
 
 async function callBrain(
@@ -276,8 +306,7 @@ async function callBrain(
         [{ role: 'system', content: system }, { role: 'user', content: user }],
         { temperature: 0.2, maxTokens: maxTok, timeoutMs },
       )
-      const cleaned = r.text
-        .replace(/^```json\s*/i,'').replace(/^```\s*/i,'').replace(/\s*```$/i,'').trim()
+      const cleaned = extractJsonFromText(r.text)
       if (!cleaned) throw new Error('Empty response')
       return cleaned
     } catch (e) {
