@@ -687,22 +687,29 @@ export async function runAiObserverCycle(): Promise<void> {
         } else if (patch.newContent.trim().length < 100) {
           errors.push(`BLOCKED (too short): ${patch.path}`)
         } else {
-          // Syntax check
+          // Syntax check before saving — reject bad patches early
           const check = await syntaxCheck(patch.newContent, patch.path)
           if (!check.ok) {
             errors.push(`SYNTAX FAIL ${patch.path}: ${check.error?.slice(0,150)}`)
-            log(`Syntax check failed — not committing`)
+            log(`Syntax check failed — patch discarded, not saved`)
           } else {
+            // ✅ Save to PendingPatch for admin review — NO auto-commit
             try {
-              await commitFile(
-                patch.path, patch.newContent,
-                `[ai-observer][${verdict.persona}] ${patch.reason.slice(0,72)}\n\nACH_KEY: ${achKey} | ${cycleStart.toISOString()}`,
-              )
-              patchApplied = `${patch.path}: ${patch.reason.slice(0,120)}`
-              log(`✓ Committed: ${patch.path}`)
+              await prisma.pendingPatch.create({
+                data: {
+                  filePath:        patch.path,
+                  newContent:      patch.newContent,
+                  reason:          patch.reason.slice(0, 500),
+                  improvementGoal: verdict.improvementGoal.slice(0, 500),
+                  bossPersona:     verdict.persona,
+                  status:          'pending',
+                },
+              })
+              patchApplied = `PENDING REVIEW — ${patch.path}: ${patch.reason.slice(0,120)}`
+              log(`✓ Patch saved to PendingPatch (awaiting admin approval): ${patch.path}`)
             } catch (e) {
               const msg = (e as Error).message?.slice(0,200)
-              errors.push(`Commit failed: ${msg}`)
+              errors.push(`PendingPatch save failed: ${msg}`)
             }
           }
         }
