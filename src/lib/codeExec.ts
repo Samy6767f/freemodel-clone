@@ -170,6 +170,9 @@ function stripTypeScript(code: string): string {
   let out = ''
   let i   = 0
   const n = code.length
+  // Tracks `?` seen at depth 0 that are awaiting their matching `:`.
+  // A `:` while this is > 0 closes a ternary, not a type annotation.
+  let pendingTernaryColons = 0
 
   // Skip a TS type expression starting at position i (after the colon/paren).
   // Returns the new index after the type.
@@ -184,8 +187,7 @@ function stripTypeScript(code: string): string {
       }
       if (depth === 0) {
         // Stop at characters that cannot appear in a type annotation
-        if (/[=;,)
-]/.test(ch)) break
+        if (/[=;,)\n]/.test(ch)) break
         // Stop at => (arrow function)
         if (ch === '=' && code[pos + 1] === '>') break
         // Stop at ? ( ternary operator — not inside generics)
@@ -247,6 +249,12 @@ function stripTypeScript(code: string): string {
 
     // Colon — might be type annotation or ternary/label/object
     if (code[i] === ':') {
+      if (pendingTernaryColons > 0) {
+        // This colon closes an open ternary `?` — not a type annotation.
+        pendingTernaryColons--
+        out += code[i++]
+        continue
+      }
       // Look back at what's in `out` (trimmed)
       const prev = out.trimEnd()
       const lastCh = prev[prev.length - 1]
@@ -295,6 +303,11 @@ function stripTypeScript(code: string): string {
     // ! non-null assertion before . or [
     if (code[i] === '!' && (code[i + 1] === '.' || code[i + 1] === '[')) {
       i++; continue
+    }
+
+    // Ternary `?` (not `?:` optional marker, not `?.` optional chaining)
+    if (code[i] === '?' && code[i + 1] !== ':' && code[i + 1] !== '.') {
+      pendingTernaryColons++
     }
 
     out += code[i++]
