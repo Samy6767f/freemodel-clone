@@ -164,26 +164,144 @@ export type ExecResult =
 // Removes type annotations so TS code runs in any plain JS runtime.
 // Handles the common cases: : Type, <Generic>, as Type, interface/type blocks.
 function stripTypeScript(code: string): string {
-  return code
-    // Remove generic type params from function calls/declarations: fn<T>( → fn(
-    // but preserve JSX-style <Component> only if not followed by identifier chars
-    .replace(/<[A-Z][A-Za-z0-9_, ]*>/g, '')
-    // Remove type annotations after identifiers: (x: number) → (x)
-    .replace(/:\s*[A-Za-z][A-Za-z0-9<>\[\]|&,. ]*(?=[,)=;\n{])/g, '')
-    // Remove return type annotations: ): ReturnType => → ) =>
-    .replace(/\)\s*:\s*[A-Za-z][A-Za-z0-9<>\[\]|&,. ]*(?=\s*[=>{])/g, ')')
-    // Remove 'as Type' casts
-    .replace(/\s+as\s+[A-Za-z][A-Za-z0-9<>\[\]|&,.? ]+/g, '')
-    // Remove interface declarations (single-line and multi-line)
-    .replace(/^\s*interface\s+\w+[^{]*\{[^}]*\}/gm, '')
-    // Remove type alias declarations
-    .replace(/^\s*type\s+\w+\s*=\s*[^;\n]+[;\n]/gm, '')
-    // Remove access modifiers in classes
-    .replace(/\b(public|private|protected|readonly)\s+/g, '')
-    // Remove ! non-null assertion
-    .replace(/!(\s*[.\[])/g, '$1')
-    // Clean up any double-space artifacts
-    .replace(/  +/g, ' ')
+  // Use a proper character-by-character parser to strip TS types safely.
+  // Regex-based stripping is unreliable because `:` appears in ternaries,
+  // object literals, switch cases, and labels — not just type annotations.
+  let out = ''
+  let i   = 0
+  const n = code.length
+
+  // Skip a TS type expression starting at position i (after the colon/paren).
+  // Returns the new index after the type.
+  function skipType(pos: number): number {
+    let depth = 0  // track <>, [], {}
+    while (pos < n) {
+      const ch = code[pos]
+      if (ch === '<' || ch === '[' || ch === '{') { depth++; pos++; continue }
+      if (ch === '>' || ch === ']' || ch === '}') {
+        if (depth > 0) { depth--; pos++; continue }
+        break
+      }
+      if (depth === 0) {
+        // Stop at characters that cannot appear in a type annotation
+        if (/[=;,)
+]/.test(ch)) break
+        // Stop at => (arrow function)
+        if (ch === '=' && code[pos + 1] === '>') break
+        // Stop at ? ( ternary operator — not inside generics)
+        if (ch === '?') break
+      }
+      pos++
+    }
+    return pos
+  }
+
+  while (i < n) {
+    // Skip string literals unchanged
+    if (code[i] === '"' || code[i] === "'" || code[i] === '`') {
+      const q = code[i]
+      out += code[i++]
+      while (i < n) {
+        if (code[i] === '\\') { out += code[i] + code[i + 1]; i += 2; continue }
+        out += code[i]
+        if (code[i++] === q) break
+      }
+      continue
+    }
+
+    // Skip line comments
+    if (code[i] === '/' && code[i + 1] === '/') {
+      while (i < n && code[i] !== '\n') out += code[i++]
+      continue
+    }
+
+    // Skip block comments
+    if (code[i] === '/' && code[i + 1] === '*') {
+      out += '  '
+      i += 2
+      while (i < n && !(code[i] === '*' && code[i + 1] === '/')) i++
+      i += 2
+      continue
+    }
+
+    // interface Foo { ... } — remove entirely
+    if (code.slice(i).match(/^interface\s+/)) {
+      while (i < n && code[i] !== '{') i++
+      if (code[i] === '{') {
+        let d = 1; i++
+        while (i < n && d > 0) { if (code[i] === '{') d++; else if (code[i] === '}') d--; i++ }
+      }
+      continue
+    }
+
+    // type Foo = ... ; — remove entirely
+    if (code.slice(i).match(/^type\s+\w/)) {
+      while (i < n && code[i] !== ';' && code[i] !== '\n') i++
+      if (code[i] === ';') i++
+      continue
+    }
+
+    // access modifiers
+    const mod = code.slice(i).match(/^(public|private|protected|readonly)\s+/)
+    if (mod) { i += mod[0].length; continue }
+
+    // Colon — might be type annotation or ternary/label/object
+    if (code[i] === ':') {
+      // Look back at what's in `out` (trimmed)
+      const prev = out.trimEnd()
+      const lastCh = prev[prev.length - 1]
+      // After ) or identifier char → likely type annotation on param/return
+      if (/[A-Za-z0-9_$\\)]/.test(lastCh)) {
+        // Peek ahead — if next non-space is a TS type start character, strip it
+        let j = i + 1
+        while (j < n && code[j] === ' ') j++
+        const ahead = code[j]
+        if (/[A-Za-z{(]/.test(ahead)) {
+          // Strip the colon + type
+          i = skipType(i + 1)
+          continue
+        }
+      }
+    }
+
+    // Angle-bracket generics after function name or keyword: fn<T,U>(
+    if (code[i] === '<') {
+      // Only strip if preceded by an identifier (function/class name)
+      const prev = out.trimEnd()
+      if (/[A-Za-z0-9_$]$/.test(prev)) {
+        // Check if this looks like a generic (contains only type-ish chars)
+        let j = i + 1; let d = 1
+        while (j < n && d > 0) {
+          if (code[j] === '<') d++
+          else if (code[j] === '>') d--
+          j++
+        }
+        const inner = code.slice(i + 1, j - 1)
+        // If inner has no operators other than |,&,[]  → it's a generic
+        if (/^[A-Za-z0-9_$<>\[\]|&,. ]*$/.test(inner)) {
+          i = j; continue
+        }
+      }
+    }
+
+    // as Type  (only after value expression, not inside strings already handled)
+    if (code[i] === ' ' && code.slice(i).match(/^ as [A-Za-z]/)) {
+      let j = i + 4  // skip ' as '
+      j = skipType(j)
+      i = j
+      continue
+    }
+
+    // ! non-null assertion before . or [
+    if (code[i] === '!' && (code[i + 1] === '.' || code[i + 1] === '[')) {
+      i++; continue
+    }
+
+    out += code[i++]
+  }
+
+  // Clean up extra spaces left by removals
+  return out.replace(/  +/g, ' ').replace(/ \)/g, ')').replace(/\( /g, '(')
 }
 
 /** Run a snippet of code — tries Piston (if configured) then Judge0 CE. */
