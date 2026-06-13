@@ -2,16 +2,16 @@
 //
 // Backend priority (set via env vars):
 //   1. PISTON_URL         — self-hosted Piston instance (recommended for prod)
-//   2. JUDGE0_URL         — self-hosted or RapidAPI Judge0 CE instance
-//   3. JUDGE0_RAPIDAPI_KEY — Judge0 via RapidAPI free tier (2000 req/day)
-//   Glot.io is used as final fallback for common languages.
+//      docker run -d --name piston -p 2000:2000 ghcr.io/engineer-man/piston
+//      Then set PISTON_URL=http://your-host:2000/api/v2/piston
+//   2. JUDGE0_URL / JUDGE0_RAPIDAPI_KEY — Judge0 CE (self-hosted or RapidAPI)
+//      Self-hosted: set JUDGE0_URL=https://ce.judge0.com
+//      RapidAPI free tier (2000 req/day): set JUDGE0_RAPIDAPI_KEY
+//   3. Glot.io            — free disposable sandbox, no key required, always on.
+//      Used as final fallback. Rate limit: ~10 req/min. Covers 16 languages.
+//      https://glot.io/docs
 //
-// Public Piston (emkc.org) was discontinued Feb 2026. Host your own:
-//   docker run -d --name piston -p 2000:2000 ghcr.io/engineer-man/piston
-//   Then set PISTON_URL=http://your-host:2000/api/v2/piston
-//
-// Judge0 CE (free public): https://judge0.com — set JUDGE0_URL=https://ce.judge0.com
-//   or use RapidAPI free tier: https://rapidapi.com/judge0-official/api/judge0-ce
+// Public Piston (emkc.org) was discontinued Feb 2026 — host your own (see above).
 //
 // Two entry points:
 //   - `runPiston(lang, code)`           — low-level execute
@@ -317,7 +317,87 @@ function stripTypeScript(code: string): string {
   return out.replace(/  +/g, ' ').replace(/ \)/g, ')').replace(/\( /g, '(')
 }
 
-/** Run a snippet of code — tries Piston (if configured) then Judge0 CE. */
+// ── Glot.io sandbox (disposable, no-key free fallback) ───────────────────────
+// Glot supports: python, javascript, typescript, go, rust, c, cpp, java, ruby,
+// php, csharp, swift, kotlin, lua, perl, r  — runs code in an isolated
+// disposable container, no API key required, 10 req/min rate limit.
+// https://glot.io/docs
+
+const GLOT_BASE = 'https://glot.io/api/run'
+
+// Map normalized language → Glot endpoint language segment
+const GLOT_LANG_MAP: Record<string, string> = {
+  python:     'python',
+  javascript: 'javascript',
+  typescript: 'typescript',
+  go:         'go',
+  rust:       'rust',
+  c:          'c',
+  cpp:        'cpp',
+  java:       'java',
+  ruby:       'ruby',
+  php:        'php',
+  csharp:     'csharp',
+  swift:      'swift',
+  kotlin:     'kotlin',
+  lua:        'lua',
+  perl:       'perl',
+  r:          'r',
+}
+
+// Glot always needs the latest version path — we use 'latest' which Glot resolves.
+async function runGlot(
+  lang: string, code: string, filename: string,
+): Promise<ExecResult & { ok: true } | { ok: false; error: string }> {
+  const glotLang = GLOT_LANG_MAP[lang]
+  if (!glotLang) return { ok: false, error: `Glot: unsupported language ${lang}` }
+
+  try {
+    const res = await fetch(`${GLOT_BASE}/${glotLang}/latest`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ files: [{ name: filename, content: code }] }),
+      signal:  AbortSignal.timeout(20000),
+    })
+    if (!res.ok) {
+      const t = await res.text().catch(() => '')
+      return { ok: false, error: `Glot HTTP ${res.status}: ${t.slice(0, 120)}` }
+    }
+    const j = await res.json() as { stdout?: string; stderr?: string; error?: string }
+    // Glot returns error field for compile errors / runtime crashes
+    const stderr = [j.stderr, j.error].filter(Boolean).join('\n').trim()
+    return {
+      ok:       true,
+      stdout:   (j.stdout ?? '').trim(),
+      stderr,
+      exitCode: j.error ? 1 : 0,
+      language: lang,
+    }
+  } catch (e: any) {
+    return { ok: false, error: `Glot request failed: ${e?.message ?? e}` }
+  }
+}
+
+// ── Auto-wrap: add a console.log/print call when the code only defines things ─
+// Detects snippets that define an arrow function / regular function and never
+// call it — these always produce "(no output)" and confuse users. We append a
+// minimal test call so the output is actually useful.
+function maybeAddTestCall(lang: string, code: string): string {
+  if (lang !== 'javascript' && lang !== 'typescript') return code
+  // Already has a call expression / console.log → don't touch
+  if (/console\s*\.\s*log\s*\(/.test(code)) return code
+  // Match: const/let/var funcName = (...) => ...  OR  function funcName(...)
+  const arrowMatch = code.match(/(?:const|let|var)\s+(\w+)\s*=\s*\([^)]*\)\s*(?::\s*\S+\s*)?=>/)
+  const funcMatch  = code.match(/^function\s+(\w+)\s*\(/m)
+  const name       = arrowMatch?.[1] ?? funcMatch?.[1]
+  if (!name) return code
+  // Don't double-add if there's already a bare call to the function
+  if (new RegExp(`\\b${name}\\s*\\(`).test(code.replace(/const|let|var|function/g, ''))) return code
+  // Append a console.log test call with a sample numeric array
+  return `${code}\n\nconsole.log(${name}([1, 2, 3, 4, 5, 6]));`
+}
+
+/** Run a snippet of code — tries Piston (if configured) → Judge0 CE → Glot.io. */
 export async function runPiston(lang: string, code: string, stdin = ''): Promise<ExecResult> {
   let normalized = LANG_ALIASES[lang.trim().toLowerCase()] ?? lang.trim().toLowerCase()
   const isTypeScript = normalized === 'typescript'
@@ -326,14 +406,16 @@ export async function runPiston(lang: string, code: string, stdin = ''): Promise
     return { ok: false, error: `"${lang}" is not an executable language` }
   }
 
+  const execCode = isTypeScript
+    ? maybeAddTestCall('javascript', stripTypeScript(code))
+    : maybeAddTestCall(normalized, code)
+
   // ── Try Piston first (self-hosted) ───────────────────────────────────────
   if (PISTON_BASE) {
     let runtimes: Runtime[]
     try { runtimes = await getRuntimes() } catch { runtimes = [] }
 
-    const pistonNorm = normalized  // already mapped to 'javascript'
-    const execCode = isTypeScript ? stripTypeScript(code) : code
-    const rt = runtimes.find((r) => r.language === pistonNorm || r.aliases?.includes(pistonNorm))
+    const rt = runtimes.find((r) => r.language === normalized || r.aliases?.includes(normalized))
 
     if (rt) {
       let filename: string
@@ -372,7 +454,6 @@ export async function runPiston(lang: string, code: string, stdin = ''): Promise
             language: rt.language,
           }
         }
-        // Piston returned error — fall through to Judge0
         console.warn(`[codeExec] Piston error ${r.status}, falling back to Judge0`)
       } catch (e: any) {
         console.warn(`[codeExec] Piston failed (${e?.message}), falling back to Judge0`)
@@ -384,17 +465,30 @@ export async function runPiston(lang: string, code: string, stdin = ''): Promise
 
   // ── Judge0 CE fallback ────────────────────────────────────────────────────
   const langId = JUDGE0_LANG_IDS[normalized]
-  if (!langId) return { ok: false, error: `unsupported language: ${lang}` }
-
-  try {
-    const j0Code = isTypeScript ? stripTypeScript(code) : code
-    return await runJudge0(langId, j0Code, stdin)
-  } catch (e: any) {
-    const hint = !PISTON_BASE && !JUDGE0_API_KEY
-      ? ' Set JUDGE0_RAPIDAPI_KEY (free tier) or PISTON_URL (self-hosted) in your Railway env vars to enable reliable code execution.'
-      : ''
-    return { ok: false, error: `sandbox unavailable: ${e?.message ?? e}.${hint}` }
+  if (langId) {
+    try {
+      const result = await runJudge0(langId, execCode, stdin)
+      if (result.ok) return result
+      console.warn(`[codeExec] Judge0 failed: ${result.error} — falling back to Glot.io`)
+    } catch (e: any) {
+      console.warn(`[codeExec] Judge0 threw (${e?.message}) — falling back to Glot.io`)
+    }
   }
+
+  // ── Glot.io final fallback (disposable, no-key, free) ────────────────────
+  const ext      = FILE_EXT[normalized] ?? 'txt'
+  const filename = normalized === 'java' ? 'Main.java' : `main.${ext}`
+  // For Glot we pass the original lang (not 'javascript') so typescript runs natively
+  const glotLang = isTypeScript ? 'typescript' : normalized
+  const glotCode = isTypeScript ? maybeAddTestCall('typescript', stripTypeScript(code)) : execCode
+  const glotResult = await runGlot(glotLang, glotCode, filename)
+  if (glotResult.ok) return glotResult
+
+  // All backends exhausted
+  const hint = !PISTON_BASE && !JUDGE0_API_KEY
+    ? ' Tip: set JUDGE0_RAPIDAPI_KEY (free tier) or PISTON_URL (self-hosted) in Railway env vars for reliable execution.'
+    : ''
+  return { ok: false, error: `All sandboxes unavailable. Last error: ${glotResult.error}.${hint}` }
 }
 
 /** Extract the first fenced code block from text. Returns its language tag
