@@ -201,7 +201,12 @@ model SupportMessage {
   @@index([status])
 }
 
-// ─── Council telemetry (Observer system) ───────────────────
+// ─── AI Observer pending patches ───────────────────────────
+//
+// After Boss approves and Coder writes a patch, it lands here with
+// status "pending". Admin reviews the diff, then approves (→ commits
+// to GitHub) or rejects. Never auto-committed.
+model PendingPatch {\n  id              Int      @id @default(autoincrement())\n  // Which file will be patched (must be in STRICT_WHITELIST)\n  filePath        String\n  // Full new content the Coder produced\n  newContent      String\n  // Human-readable description of the improvement\n  reason          String\n  // Boss verdict context\n  improvementGoal String\n  bossPersona     String\n  // "pending" | "approved" | "rejected" | "committed"\n  status          String   @default("pending")\n  // Populated after admin approves + commit succeeds\n  commitSha       String?\n  commitMessage   String?\n  rejectedReason  String?\n  createdAt       DateTime @default(now())\n  updatedAt       DateTime @updatedAt\n\n  @@index([status, createdAt])\n}\n\n// ─── Council telemetry (Observer system) ───────────────────
 //
 // Every meaningful step inside the council writes a row here. The Observer
 // AI reads from this table to detect failure patterns, latency drift, and
