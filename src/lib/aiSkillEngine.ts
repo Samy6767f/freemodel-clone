@@ -87,6 +87,23 @@ export interface GeneratedSkill {
 
 // ── callChain — try models in order until one succeeds ───────────────────────
 
+// ── extractJsonFromText — mirrors the helper in aiObserver.ts ─────────────────
+// Extracts the first JSON object/array from raw LLM output, tolerating
+// markdown fences, prose preambles, and trailing commentary.
+function extractJsonFromText(raw: string): string {
+  const fenced = raw.match(/```(?:json)?\s*\n([\s\S]*?)\n?```/i)
+  if (fenced) {
+    const inner = fenced[1].trim()
+    if (inner) return inner
+  }
+  const firstBrace = raw.search(/[{[]/)
+  const lastBrace  = Math.max(raw.lastIndexOf('}'), raw.lastIndexOf(']'))
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return raw.slice(firstBrace, lastBrace + 1).trim()
+  }
+  return raw.trim()
+}
+
 async function callChain(
   chain:      M[],
   system:     string,
@@ -104,8 +121,7 @@ async function callChain(
         [{ role: 'system', content: system }, { role: 'user', content: user }],
         { temperature: 0.2, maxTokens: maxTok, timeoutMs },
       )
-      const cleaned = r.text
-        .replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim()
+      const cleaned = extractJsonFromText(r.text)
       if (!cleaned) throw new Error('Empty response')
       return cleaned
     } catch (e) {
