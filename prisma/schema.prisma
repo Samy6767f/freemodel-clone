@@ -4,9 +4,9 @@
 // production; the schema is otherwise identical.
 //
 // Run:
-//   pnpm prisma db push          # create the dev DB
-//   pnpm prisma db seed          # add sample data
-//   pnpm prisma studio           # browse it
+//   pnpm prisma db push          // create the dev DB
+//   pnpm prisma db seed          // add sample data
+//   pnpm prisma studio           // browse it
 
 generator client {
   provider = "prisma-client-js"
@@ -206,7 +206,30 @@ model SupportMessage {
 // After Boss approves and Coder writes a patch, it lands here with
 // status "pending". Admin reviews the diff, then approves (→ commits
 // to GitHub) or rejects. Never auto-committed.
-model PendingPatch {\n  id              Int      @id @default(autoincrement())\n  // Which file will be patched (must be in STRICT_WHITELIST)\n  filePath        String\n  // Full new content the Coder produced\n  newContent      String\n  // Human-readable description of the improvement\n  reason          String\n  // Boss verdict context\n  improvementGoal String\n  bossPersona     String\n  // "pending" | "approved" | "rejected" | "committed"\n  status          String   @default("pending")\n  // Populated after admin approves + commit succeeds\n  commitSha       String?\n  commitMessage   String?\n  rejectedReason  String?\n  createdAt       DateTime @default(now())\n  updatedAt       DateTime @updatedAt\n\n  @@index([status, createdAt])\n}\n\n// ─── Council telemetry (Observer system) ───────────────────
+model PendingPatch {
+  id              Int      @id @default(autoincrement())
+  // Which file will be patched (must be in STRICT_WHITELIST)
+  filePath        String
+  // Full new content the Coder produced
+  newContent      String
+  // Human-readable description of the improvement
+  reason          String
+  // Boss verdict context
+  improvementGoal String
+  bossPersona     String
+  // "pending" | "approved" | "rejected" | "committed"
+  status          String   @default("pending")
+  // Populated after admin approves + commit succeeds
+  commitSha       String?
+  commitMessage   String?
+  rejectedReason  String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([status, createdAt])
+}
+
+// ─── Council telemetry (Observer system) ───────────────────
 //
 // Every meaningful step inside the council writes a row here. The Observer
 // AI reads from this table to detect failure patterns, latency drift, and
