@@ -390,7 +390,10 @@ export async function runPiston(lang: string, code: string, stdin = ''): Promise
     const j0Code = isTypeScript ? stripTypeScript(code) : code
     return await runJudge0(langId, j0Code, stdin)
   } catch (e: any) {
-    return { ok: false, error: `sandbox unavailable: ${e?.message ?? e}` }
+    const hint = !PISTON_BASE && !JUDGE0_API_KEY
+      ? ' Set JUDGE0_RAPIDAPI_KEY (free tier) or PISTON_URL (self-hosted) in your Railway env vars to enable reliable code execution.'
+      : ''
+    return { ok: false, error: `sandbox unavailable: ${e?.message ?? e}.${hint}` }
   }
 }
 
@@ -442,7 +445,10 @@ function formatExecOutput(res: ExecResult, blockIndex?: number): string {
   if (res.stdout) parts.push(`**Output:**\n\`\`\`\n${res.stdout}\n\`\`\``)
   if (res.stderr) parts.push(`**Errors:**\n\`\`\`\n${res.stderr}\n\`\`\``)
   if (!res.stdout && !res.stderr) {
-    parts.push(`**Output:** *(no output${res.exitCode ? `, exited with code ${res.exitCode}` : ''})*`)
+    parts.push(
+      `**Output:** *(no output — the code ran successfully but produced nothing. ` +
+      `Add \`console.log()\` / \`print()\` to see a result${res.exitCode ? `; exited with code ${res.exitCode}` : ''})*`
+    )
   }
   return prefix + parts.join('\n\n')
 }
