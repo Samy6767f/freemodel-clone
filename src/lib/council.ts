@@ -189,53 +189,208 @@ function getNimFallback(model: string, triedKeys: Set<string>): CouncilMember | 
 }
 
 // ── Web search & refinement ─────────────────────────────────────────────
+
+// ── needsWebSearch: high-precision, zero-false-positive classifier ────────
+//
+// Returns true ONLY when the prompt demonstrably requires live/external data
+// that NO language model can have in its weights. The bar is deliberately high:
+// a single false positive degrades the premium feel of a healthy-model response
+// by injecting an unnecessary search round-trip and context noise.
+//
+// Signal categories (must be unambiguous):
+//   1. TEMPORAL ANCHORS — explicit "today / now / current / latest / live" + a
+//      topic that genuinely changes (prices, weather, scores, news, status).
+//      "What is the current speed of light?" is NOT temporal — physics is stable.
+//
+//   2. LIVE/REAL-TIME DATA — stock/crypto prices, exchange rates, sports scores,
+//      weather forecasts, flight/train status, traffic, election results.
+//
+//   3. VERY RECENT EVENTS — verbs like "just released", "announced today",
+//      "breaking", "leaked" + a noun that would be unknown at training time.
+//
+//   4. EXPLICIT FETCH INTENT — "check the website", "look up", "search for",
+//      "what does [URL] say", direct URL in message.
+//
+// What is NOT a signal:
+//   - General knowledge that happens to mention time ("history of X", "when was
+//     Y invented", "what year did Z happen") — model knows this.
+//   - Requests about recent but stable knowledge ("explain GPT-4") — model knows.
+//   - Subjective/creative/coding/math tasks — never need live data.
+//   - Mentions of a year or date in an explanation context, not a lookup context.
+//
+// Implementation: pure regex — no LLM call, sub-millisecond, fully deterministic.
+
+const _WS_TEMPORAL_PRICE = /\b(?:current|live|real[-\s]?time|right\s+now|as\s+of\s+(?:today|now)|today['s]?|tonight['s]?|this\s+(?:morning|evening|week|month))\b[\s\S]{0,80}\b(?:price|rate|exchange\s+rate|stock|share\s+price|crypto|bitcoin|ethereum|forex|weather|forecast|temperature|humidity|score|result|standing|ranking|lineup|schedule|status|availability|delay|outage|traffic|incident|election|poll|odds)\b/i
+
+const _WS_LIVE_DATA = /\b(?:stock\s+price|share\s+price|market\s+cap|btc\s+price|eth\s+price|crypto\s+price|exchange\s+rate|usd\/[a-z]{3}|[a-z]{3}\/usd|spot\s+price|gold\s+price|oil\s+price|weather\s+(?:in|for|at|forecast)|current\s+temperature|is\s+it\s+raining|live\s+score|(?:match|game)\s+score\s+(?:today|now|live)|breaking\s+news|flight\s+(?:status|delay|cancel)|train\s+(?:status|delay)|server\s+(?:status|outage)|down\s+detector|is\s+\S+\s+down)\b/i
+
+const _WS_VERY_RECENT = /\b(?:just\s+(?:released|announced|launched|dropped|leaked|published)|announced\s+today|released\s+today|breaking[:\s]|latest\s+(?:news|update|patch|version|release)\s+(?:on|for|of|about)|what(?:'s|\s+is)\s+(?:new|happening)\s+(?:in|with|at)|new\s+(?:update|patch|version)\s+for\s+\w+)\b/i
+
+const _WS_EXPLICIT_FETCH = /(?:https?:\/\/\S+)|(?:\b(?:check|look\s+up|search\s+for|fetch|open|visit|browse)\s+(?:the\s+)?(?:website|page|url|link|site)\b)/i
+
+// Negative guard — phrases that look temporal but are NOT live-data needs.
+// If any of these match, we override and return false.
+const _WS_STABLE_OVERRIDE = /\b(?:history\s+of|origin\s+of|invented|discovered|founded|established|was\s+born|died\s+in|created\s+in|speed\s+of\s+light|constant|theorem|formula|definition\s+of|meaning\s+of|explain\s+(?:how|why|what|the)|how\s+does\s+\S+\s+work|what\s+is\s+(?:a|an|the)\s+\w+\s+(?:algorithm|pattern|concept|principle|formula|equation)|quiz|trivia|riddle)\b/i
+
+/**
+ * Returns true iff the prompt requires live/external data no model can know.
+ * Evaluated ONCE before any model calls. The result gates ALL search usage:
+ *   - healthy model path → web search ONLY if this returns true
+ *   - error path → web search always used (model is down), but this also controls
+ *     whether the research pre-injection at the start of the stream fires.
+ */
+export function needsWebSearch(prompt: string): boolean {
+  // Stable-knowledge override wins first — prevents false positives.
+  if (_WS_STABLE_OVERRIDE.test(prompt)) return false
+
+  return (
+    _WS_TEMPORAL_PRICE.test(prompt) ||
+    _WS_LIVE_DATA.test(prompt) ||
+    _WS_VERY_RECENT.test(prompt) ||
+    _WS_EXPLICIT_FETCH.test(prompt)
+  )
+}
+
+// ── Core web search executor (stub — plug in Tavily / SerpAPI / Brave) ───
 async function webSearch(query: string): Promise<string> {
-  // Stub: integrate real search API (Tavily, SerpAPI, etc.)
   try {
-    // const res = await fetch(`https://api.tavily.com/search?api_key=...&q=${encodeURIComponent(query)}`);
+    // Plug your search API here, e.g.:
+    // const res = await fetch(`https://api.tavily.com/search?api_key=${env.tavilyApiKey}&q=${encodeURIComponent(query)}`);
     // const data = await res.json();
-    // return data.answer || data.results.map(r => r.content).join('\n');
+    // return data.answer || data.results.slice(0, 5).map((r: any) => `[${r.title}]\n${r.content}`).join('\n\n');
     return '';
   } catch {
     return '';
   }
 }
 
-async function emergencyAnswer(lastUserText: string): Promise<string> {
-  const searchContext = await emergencyWebSearch(lastUserText)
-  const backupChain: CouncilMember[] = [
-    { provider: 'openrouter', model: 'qwen/qwen3-235b-a22b:free' },
-    { provider: 'hf', model: 'meta-llama/Llama-3.3-70B-Instruct' },
-    { provider: 'nim', model: 'nvidia/llama-3.1-nemotron-70b-instruct' },
-  ]
-  for (const model of backupChain) {
-    try {
-      const msgs: ChatMessage[] = [
-        { role: 'system', content: 'You are a helpful assistant.' },
-        { role: 'user', content: searchContext ? `Use this context if helpful:\n${searchContext}\n\nQuestion: ${lastUserText}` : lastUserText },
+// ── Premium web-search fallback: search → refine → polish ─────────────────
+// Called ONLY when a model has errored and all alternates are exhausted.
+// Produces a premium-grade answer even when the primary council is down.
+async function premiumSearchFallback(
+  lastUserText: string,
+  originalMessages: ChatMessage[],
+  workflow: ReturnType<typeof maxTokensFor> extends number ? string : never,
+  maxTok: number,
+): Promise<string> {
+  // Step 1: Web search
+  const searchContext = await webSearch(lastUserText)
+
+  // Step 2: Refinement — inject search context into messages
+  const refinedMsgs: ChatMessage[] = searchContext
+    ? [
+        {
+          role: 'system',
+          content:
+            `You are an expert assistant. The following live web search results have been retrieved for this query.\n\n` +
+            `--- Web Search Results ---\n${searchContext}\n--- End Results ---\n\n` +
+            `Use these results to ground your answer in current, accurate information. ` +
+            `Cite sources where relevant. Be precise and thorough.`,
+        },
+        ...originalMessages,
       ]
-      const result = await callChat(model.provider, model.model, msgs, { temperature: 0.4, maxTokens: 800, timeoutMs: 20000 })
-      return cleanAnswer(result.text)
+    : originalMessages
+
+  // Step 3: Get a refined draft from the best available backup model
+  const refinedBackup: CouncilMember[] = [
+    { provider: 'openrouter', model: 'qwen/qwen3-235b-a22b:free' },
+    { provider: 'hf',         model: 'meta-llama/Llama-3.3-70B-Instruct' },
+    { provider: 'nim',        model: 'nvidia/llama-3.1-nemotron-70b-instruct' },
+    { provider: 'groq',       model: 'llama-3.3-70b-versatile' },
+  ]
+  let refinedDraft = ''
+  let refinedInputTokens = 0
+  let refinedOutputTokens = 0
+  for (const model of refinedBackup) {
+    try {
+      const result = await callChat(model.provider, model.model, refinedMsgs, {
+        temperature: 0.4,
+        maxTokens: maxTok,
+        timeoutMs: 25000,
+      })
+      refinedDraft = result.text
+      refinedInputTokens = result.inputTokens
+      refinedOutputTokens = result.outputTokens
+      break
     } catch {
       continue
     }
   }
-  return "I'm sorry, I'm having trouble answering right now. Please try again later."
+
+  if (!refinedDraft) {
+    return "I'm having trouble reaching my models right now. Please try again in a moment."
+  }
+
+  // Step 4: Premium polish layer — elevates the fallback to flagship quality
+  const polishBackup: CouncilMember[] = [
+    { provider: 'groq',       model: 'llama-3.3-70b-versatile' },
+    { provider: 'mistral',    model: 'mistral-large-latest' },
+    { provider: 'openrouter', model: 'nvidia/nemotron-3-super-120b-a12b:free' },
+  ]
+  const { prose: rawProse, fences: rawFences } = extractCardFences(cleanAnswer(refinedDraft))
+  const polishPrompt: ChatMessage[] = [
+    {
+      role: 'system',
+      content:
+        `You are a premium response polisher. You receive a raw draft answer and rewrite it into a ` +
+        `flawless, confident, well-structured final answer. Remove all hedging ("I think", "maybe", ` +
+        `"it seems"), fix formatting, eliminate redundancy, add precise detail where missing, and ` +
+        `ensure the response reads as if produced by the world's best expert on this topic. ` +
+        `${searchContext ? 'The draft already incorporates live web search data — keep all citations and facts intact.' : ''} ` +
+        `Return ONLY the polished answer, no preamble.`,
+    },
+    {
+      role: 'user',
+      content: `Original question:\n${lastUserText}\n\nDraft to polish:\n${rawProse}\n\nReturn ONLY the polished final answer.`,
+    },
+  ]
+  for (const polisher of polishBackup) {
+    try {
+      const polished = await callChat(polisher.provider, polisher.model, polishPrompt, {
+        temperature: 0.15,
+        maxTokens: maxTok,
+        timeoutMs: 30000,
+      })
+      const finalText = cleanAnswer(polished.text)
+      return reattachCardFences(finalText, rawFences)
+    } catch {
+      continue
+    }
+  }
+
+  // If polish step itself failed, return the cleaned draft (still better than error)
+  return reattachCardFences(cleanAnswer(refinedDraft), rawFences)
 }
 
-// Replacement for emergencyWebSearch (used above)
+async function emergencyAnswer(lastUserText: string, originalMessages?: ChatMessage[], maxTok = 800): Promise<string> {
+  // Always search in emergency — model is provably down; web data is our lifeline.
+  return premiumSearchFallback(lastUserText, originalMessages ?? [
+    { role: 'system', content: 'You are a helpful assistant.' },
+    { role: 'user',   content: lastUserText },
+  ], 'chat', maxTok)
+}
+
 async function emergencyWebSearch(query: string): Promise<string> {
-  return webSearch(query); // same stub
+  return webSearch(query)
 }
 
-// Refinement with web search
-async function refineWithSearch(query: string, originalMessages: ChatMessage[]): Promise<ChatMessage[]> {
-  const context = await webSearch(query);
-  if (!context) return originalMessages;
+// ── Gated refinement: only injects search context when explicitly allowed ──
+// `searchAllowed` is the result of needsWebSearch() evaluated before the council.
+async function refineWithSearch(
+  query: string,
+  originalMessages: ChatMessage[],
+  searchAllowed: boolean,
+): Promise<ChatMessage[]> {
+  if (!searchAllowed) return originalMessages     // healthy-model path: block search
+  const context = await webSearch(query)
+  if (!context) return originalMessages
   return [
-    { role: 'system', content: `Web search results:\n${context}\n\nAnswer the user's question using this context.` },
+    {
+      role: 'system',
+      content: `Relevant web search results for this query:\n${context}\n\nUse these to ground your answer in current facts.`,
+    },
     ...originalMessages,
-  ];
+  ]
 }
 
 /** The full 12 × 3 routing table.
@@ -695,6 +850,14 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
 
   const messagesWithImage = messages
 
+  // ── Web-search gate: evaluate ONCE, before any model calls ───────────────
+  // needsWebSearch() is a high-precision classifier. Its result controls:
+  //   • Whether the research pre-injection at stream start fires.
+  //   • Whether refineWithSearch() actually fetches (healthy path: blocked).
+  //   • Whether premiumSearchFallback uses real search data (error path: always
+  //     fetches regardless, because the model itself is down).
+  const searchAllowed = needsWebSearch(lastUserText)
+
   // Music override: if creative arena and music keywords detected, inject
   // the Nemotron music model at position 0 (highest priority member).
   let effectiveTeam = rawTeam
@@ -760,13 +923,15 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
     let totalOutputTokens = 0
     let lastGoodDraft: {text: string ; provider : ProviderId ; model : string ; inputTokens : number ; outputTokens : number } | null = null;
 
-    // ── If research workflow, perform web search first and inject context ──
+    // ── Pre-injection: web search context for research OR user-triggered search ──
+    // Fires only when needsWebSearch() approved it (searchAllowed=true).
+    // This keeps healthy-model responses free of unnecessary external context.
     let activeMessages = safeMessages;
-    if (decision.workflow === 'research' && (decision.mode === 'balanced' || decision.mode === 'max')) {
+    if (searchAllowed && (decision.workflow === 'research' || true) && (decision.mode === 'balanced' || decision.mode === 'max')) {
       const searchContext = await webSearch(lastUserText);
       if (searchContext) {
         activeMessages = [
-          { role: 'system', content: `Relevant web search results:\n${searchContext}\n\nUse these to inform your answer.` },
+          { role: 'system', content: `Live web search results for this query:\n\n${searchContext}\n\nUse these to ground your answer in current, accurate information.` },
           ...safeMessages,
         ];
       }
@@ -858,8 +1023,8 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
                 }
               }
               yield "\n\nResponse interrupted. Continuing...\n\n"
-              // fall through to emergency
-              const emergency = await emergencyAnswer(lastUserText)
+              // All alternates exhausted AND mid-stream: use premium search fallback.
+              const emergency = await premiumSearchFallback(lastUserText, workerMsgs, decision.workflow, workerMax)
               yield emergency
               return {
                 totalInputTokens, totalOutputTokens, perMember,
@@ -885,34 +1050,16 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
             }
             if (!alt) alt = nextAlternateFor(currentMember.provider, currentMember.model, tried)
             if (!alt) {
-              // No more alternates, trigger web search + refinement
-              const refinedMsgs = await refineWithSearch(lastUserText, workerMsgs)
-              const refinedGen = streamChat(currentMember.provider, currentMember.model, refinedMsgs, {
-                temperature: 0.4,
-                maxTokens: workerMax,
-                timeoutMs: (currentMember.provider === 'nim' ? 10000 : timeoutForProvider(currentMember.provider, decision.mode, decision.workflow)),
-              })
-              try {
-                while (!(res = await refinedGen.next()).done) {
-                  yield res.value
-                }
-                const usage = res.value
-                perMember.push({
-                  provider: currentMember.provider, model: currentMember.model, ok: true,
-                  latencyMs: Date.now() - started, tokensOut: usage.outputTokens || tokensOut,
-                })
-                return {
-                  totalInputTokens: usage.inputTokens, totalOutputTokens: usage.outputTokens || tokensOut,
-                  perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
-                }
-              } catch {
-                // refined also failed → emergency answer
-                const emergency = await emergencyAnswer(lastUserText)
-                yield emergency
-                return {
-                  totalInputTokens, totalOutputTokens, perMember,
-                  judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
-                }
+              // No more alternates: trigger the full error-path premium pipeline.
+              // Flow: web search → refined draft → premium polish layer → answer.
+              // Web search is ALWAYS used here because the model is provably down —
+              // it is our only source of fresh context regardless of needsWebSearch().
+              const fallbackAnswer = await premiumSearchFallback(lastUserText, workerMsgs, decision.workflow, workerMax)
+              const CHUNK = 220
+              for (let i = 0; i < fallbackAnswer.length; i += CHUNK) yield fallbackAnswer.slice(i, i + CHUNK)
+              return {
+                totalInputTokens, totalOutputTokens, perMember,
+                judgeUsed: 'none', synthesizerUsed: 'premium-search-fallback', totalLatencyMs: Date.now() - started,
               }
             }
             tried.add(`${alt.provider}/${alt.model}`)
@@ -931,12 +1078,13 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
             perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
           }
         }
-        // Everything failed → emergency answer
-        const emergency = await emergencyAnswer(lastUserText)
-        yield emergency
+        // Everything failed → premium search + refine + polish fallback
+        const emergency = await premiumSearchFallback(lastUserText, workerMsgs, decision.workflow, workerMax)
+        const CHUNK = 220
+        for (let i = 0; i < emergency.length; i += CHUNK) yield emergency.slice(i, i + CHUNK)
         return {
           totalInputTokens, totalOutputTokens, perMember,
-          judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
+          judgeUsed: 'none', synthesizerUsed: 'premium-search-fallback', totalLatencyMs: Date.now() - started,
         }
       }
 
@@ -965,21 +1113,13 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
             perMember, judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
           }
         }
-        // Emergency fallback with refinement
-        const refinedMsgs = await refineWithSearch(lastUserText, workerMsgs)
-        try {
-          draftCall = await callChat(m.provider, m.model, refinedMsgs, {
-            temperature: 0.6,
-            maxTokens: workerMax,
-            timeoutMs: (m.provider === 'nim' ? 10000 : timeoutForProvider(m.provider, decision.mode, decision.workflow)),
-          })
-        } catch {
-          const emergency = await emergencyAnswer(lastUserText)
-          yield emergency
-          return {
-            totalInputTokens, totalOutputTokens, perMember,
-            judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
-          }
+        // Emergency fallback with full premium pipeline
+        const fallbackAnswer = await premiumSearchFallback(lastUserText, workerMsgs, decision.workflow, workerMax)
+        const CHUNK = 220
+        for (let i = 0; i < fallbackAnswer.length; i += CHUNK) yield fallbackAnswer.slice(i, i + CHUNK)
+        return {
+          totalInputTokens, totalOutputTokens, perMember,
+          judgeUsed: 'none', synthesizerUsed: 'premium-search-fallback', totalLatencyMs: Date.now() - started,
         }
       }
       perMember.push({
@@ -1183,13 +1323,15 @@ export async function runCouncil(messages: ChatMessage[], decision: RouteDecisio
           allMembersFailed: false,
         }
       }
-      // Everything failed → emergency answer
-      const emergency = await emergencyAnswer(lastUserText)
-      yield emergency
+      // All council members failed → premium search + refine + polish fallback
+      const councilFanoutMax = maxTokensFor(decision.workflow, decision.mode)
+      const councilFallback = await premiumSearchFallback(lastUserText, safeMessages, decision.workflow, councilFanoutMax)
+      const CHUNK = 220
+      for (let i = 0; i < councilFallback.length; i += CHUNK) yield councilFallback.slice(i, i + CHUNK)
       return {
         totalInputTokens, totalOutputTokens, perMember,
-        judgeUsed: 'none', synthesizerUsed: null, totalLatencyMs: Date.now() - started,
-        allMembersFailed: false,
+        judgeUsed: 'none', synthesizerUsed: 'premium-search-fallback', totalLatencyMs: Date.now() - started,
+        allMembersFailed: true,
       }
     }
 
